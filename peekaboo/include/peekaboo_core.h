@@ -39,7 +39,7 @@ extern "C" {
 #endif
 
 #define PKC_ABI_MAJOR 0
-#define PKC_ABI_MINOR 2
+#define PKC_ABI_MINOR 4
 
 #if defined(PKC_BUILDING_CORE)
 #if defined(_WIN32)
@@ -95,6 +95,17 @@ enum {
     PKC_CAP_ASSEMBLE = 1u << 6,
     PKC_CAP_CLIPBOARD = 1u << 7,
     PKC_CAP_CPUTEST = 1u << 8,
+    PKC_CAP_MEDIA_FLAGS = 1u << 9, /* media_set_flags on the floppies (ABI 0.4) */
+    /* peekaboo.drive.<n>.type in apply_config: a running machine's drive type (ABI 0.4) */
+    PKC_CAP_DRIVE_TYPES = 1u << 10,
+    /* peekaboo.drive.<n>.bridge in apply_config: a live drive (FloppyBridge) (ABI 0.4) */
+    PKC_CAP_DRIVE_BRIDGES = 1u << 11,
+    /* stream_config(BLIT, PKC_STREAM_BLIT_DATA) and the BLIT payload (ABI 0.4) */
+    PKC_CAP_BLIT_DATA = 1u << 12,
+    /* peekaboo.serial.port and peekaboo.parallel.output in apply_config (ABI 0.4) */
+    PKC_CAP_HOST_PORTS = 1u << 13,
+    /* peekaboo.midi.out and peekaboo.midi.in in apply_config (ABI 0.4) */
+    PKC_CAP_MIDI = 1u << 14,
 };
 
 /* Hardware the core can build, for options the host offers only when the core has them. */
@@ -119,7 +130,7 @@ typedef struct PkcCaps
     uint32_t input_mask;
     uint32_t media_mask;
     uint32_t space_mask;
-    uint32_t event_mask;
+    uint32_t event_mask; /* bit n = PKC_EVENT_* n, for the kinds poll_events can give */
     uint64_t cond_mask;
     uint64_t snapshot_mask;
     uint64_t stream_mask;
@@ -197,6 +208,12 @@ typedef struct PkcStop
     uint64_t icount;      /* instructions since the machine was built */
     uint32_t cond_kind;   /* PKC_COND_* of `condition` */
     uint32_t frame_ended; /* 1 when a frame ended during this run */
+    /* ABI 0.4: bit n set when a PKC_COND_ kind n condition fired in this run; `condition` names
+     * one of them, PKC_SNAP_STOP_HIT has the details of all. */
+    uint32_t fired;
+    /* ABI 0.4: 1 when the core's debugger stopped the machine in this run - a breakpoint, a
+     * watchpoint, a trace. PuAE also raises it for every condition but INSTRUCTIONS. */
+    uint32_t debug_break;
 } PkcStop;
 
 /* ---- Output, read after run() ---------------------------------------------------------------- */
@@ -243,11 +260,11 @@ typedef struct PkcAvInfo
 
 /* Small events since the last poll_events(). Text is the core's, valid until the next run(). */
 enum {
-    PKC_EVENT_LED = 1,           /* index = PKC_LED_*; value = brightness 0-255 */
+    PKC_EVENT_LED = 1, /* index = PKC_LED_*; value 0 = off, else on (PKC_LED_HD: 1 read, 2 write) */
     PKC_EVENT_DRIVE_TRACK = 2,   /* index = drive; value = track (cylinder * 2 + side) */
     PKC_EVENT_DRIVE_MOTOR = 3,   /* index = drive; value = 1 on, 0 off */
     PKC_EVENT_DRIVE_WRITE = 4,   /* index = drive; value = track written */
-    PKC_EVENT_HD_ACTIVITY = 5,   /* index = unit; value = 1 read, 2 write */
+    PKC_EVENT_HD_ACTIVITY = 5,   /* index = unit; value = 1 read, 2 write; x = how many */
     PKC_EVENT_MESSAGE = 6,       /* text; value = how many frames to show it */
     PKC_EVENT_MEDIA_CHANGED = 7, /* index = PKC_MEDIA_* slot */
     PKC_EVENT_CONFIG_CHANGED = 8,
@@ -273,13 +290,36 @@ typedef struct PkcEvent
 
 /* ---- Input, pushed before run() -------------------------------------------------------------- */
 
+/* Key events are edges, applied in push order; the rest is state that holds until pushed again.
+ * `host_code` (ABI 0.3) carries the host's own code beside the Amiga one, for a core whose front
+ * end is keyed on it (the PuAE adapter: libretro's RetroKey and RetroPad ids, so PuAE's hotkeys
+ * and mapper see what they always saw). Other cores ignore it; 0 = none, and the core works from
+ * the Amiga code. */
 enum {
-    PKC_INPUT_KEY = 1,      /* code = Amiga raw keycode; value = 1 down, 0 up */
-    PKC_INPUT_MOUSE = 2,    /* port; dx, dy (added up until the next run); buttons PKC_MOUSE_* */
-    PKC_INPUT_JOYSTICK = 3, /* port (Amiga numbering); buttons = PKC_JOY_* held */
-    PKC_INPUT_ANALOG = 4,   /* port; code = axis (0 x, 1 y, 2 right x, 3 right y); value */
-    PKC_INPUT_LIGHTPEN = 5, /* x, y in frame pixels; buttons bit 0 = trigger; value 1 = on screen */
-    PKC_INPUT_PADDLE = 6,   /* port; code = paddle 0/1; value 0-255 */
+    /* code = Amiga raw keycode (PKC_KEY_NONE: the host key has none, F12 say); value = 1 down,
+     * 0 up; host_code = the host's key */
+    PKC_INPUT_KEY = 1,
+    /* port; dx, dy = the motion not taken yet, replacing what an earlier push left (a core takes
+     * it in the next run; PuAE only when it reads the mouse, so some can be left for later);
+     * buttons PKC_MOUSE_* */
+    PKC_INPUT_MOUSE = 2,
+    /* port (Amiga numbering); buttons = PKC_JOY_* held; host_code = the host's pad buttons held
+     * (RetroPad: bit n = id n) */
+    PKC_INPUT_JOYSTICK = 3,
+    PKC_INPUT_ANALOG = 4, /* port; code = axis (0 x, 1 y, 2 right x, 3 right y); value */
+    /* port; code 1 = a pen is on the port, 0 = none (the port's mouse is its own again); x, y =
+     * the pen in pixels of a dx x dy picture (the frame the host last showed); buttons bit 0 =
+     * trigger; value 1 = on screen */
+    PKC_INPUT_LIGHTPEN = 5,
+    PKC_INPUT_PADDLE = 6, /* port; code = paddle 0/1; value 0-255 */
+    /* PuAE only, ignored by other cores: the host's keys held for this run (what libretro's
+     * input_state answers). The HOST_KEYS events of one push together are the whole set and
+     * replace the last one; host_code = a key, or 0 in an event that only says "this set". */
+    PKC_INPUT_HOST_KEYS = 7,
+};
+
+enum {
+    PKC_KEY_NONE = 0xFF, /* no Amiga key: raw codes are 0x00-0x7F */
 };
 
 enum {
@@ -312,6 +352,7 @@ typedef struct PkcInput
     int32_t dx, dy;
     uint32_t buttons;
     int32_t x, y;
+    uint32_t host_code; /* ABI 0.3 */
 } PkcInput;
 
 /* ---- Media ----------------------------------------------------------------------------------- */
@@ -326,12 +367,33 @@ enum {
 enum {
     PKC_MEDIA_WRITE_PROTECT = 1u << 0,
     PKC_MEDIA_READ_ONLY = 1u << 1, /* the image itself can't be written */
+    /* media_insert, ABI 0.4: the disk that is in goes back in, unchanged - a disk change the guest
+     * sees (after a write-protect change, say). PuAE doesn't grow its image list for it. */
+    PKC_MEDIA_REINSERT = 1u << 2,
+    /* media_get, ABI 0.4: the last insert into the slot failed. */
+    PKC_MEDIA_INSERT_FAILED = 1u << 3,
+    /* media_get, ABI 0.4, PCMCIA: the machine's memory map hides the card's memory (an SRAM card
+     * where a Fast RAM board is mapped). */
+    PKC_MEDIA_HIDDEN = 1u << 4,
+    /* media_get, ABI 0.4, CD0: the drive's activity light is on. */
+    PKC_MEDIA_ACTIVITY = 1u << 5,
 };
 
 enum {
     PKC_MEDIA_KIND_AUTO = 0,
     PKC_MEDIA_KIND_PCMCIA_SRAM = 1,
     PKC_MEDIA_KIND_PCMCIA_ATA = 2,
+    PKC_MEDIA_KIND_PCMCIA_OTHER = 3, /* media_get: a card the core made itself */
+};
+
+/* media_get(PKC_MEDIA_CARTRIDGE)::kind (ABI 0.4); 0 = none. */
+enum {
+    PKC_CART_ACTION_REPLAY_1 = 1,
+    PKC_CART_ACTION_REPLAY_2 = 2,
+    PKC_CART_ACTION_REPLAY_3 = 3,
+    PKC_CART_HRTMON = 4,
+    PKC_CART_ACTION_REPLAY_1200 = 5,
+    PKC_CART_SUPER_IV = 6,
 };
 
 typedef struct PkcMediaRequest
@@ -349,8 +411,9 @@ typedef struct PkcMediaInfo
     uint32_t flags;      /* PKC_MEDIA_* flags */
     uint32_t kind;       /* PKC_MEDIA_KIND_* */
     uint32_t drive_type; /* floppies: the drive as built (DRV_* of .uae floppyNtype) */
-    uint32_t busy;       /* an insert or eject still in progress */
+    uint32_t busy;       /* 1 an insert, 2 an eject still in progress */
     char path[1024];
+    uint32_t slot_present; /* ABI 0.4: the machine has this slot (PCMCIA: the A600 and A1200) */
 } PkcMediaInfo;
 
 /* ---- Inspect --------------------------------------------------------------------------------- */
@@ -376,9 +439,9 @@ typedef struct PkcDisasmLine
 {
     uint32_t size;
     uint32_t addr;
-    uint32_t length; /* bytes */
-    char hex[48];    /* the instruction words */
-    char text[96];   /* mnemonic and operands */
+    uint32_t length; /* bytes; 0 = it does not decode, and the run ends there */
+    char hex[64];    /* the instruction words (ABI 0.4: 64, an 11-word 68020 one fits) */
+    char text[128];  /* mnemonic and operands (ABI 0.4: 128) */
 } PkcDisasmLine;
 
 /* Snapshots: get_snapshot(kind, index, rec, cap, &needed). Fixed records start with size. */
@@ -411,7 +474,7 @@ enum {
     PKC_SNAP_CLIPBOARD = 26,          /* PkcClipboardState */
     PKC_SNAP_FAULT_LAST = 27,         /* uint32_t: the last bus fault's address */
     PKC_SNAP_FRAME_TIMING_SITES = 28, /* PkcFrameTimingSite[] */
-    PKC_SNAP_GUEST_DEBUG_NAME = 29,   /* char[]: the name of guest-debug register `index` */
+    PKC_SNAP_GUEST_DEBUG_NAME = 29,   /* char[]: index = slot, + 0x100 for a counter's name */
 };
 
 typedef struct PkcCpuState
@@ -495,11 +558,11 @@ typedef struct PkcMachine
 typedef struct PkcDriveState
 {
     uint32_t size;
-    uint32_t present; /* the drive exists */
-    uint32_t motor, track, side, writing;
+    uint32_t present; /* the drive is fitted in the running machine; 0 with no machine */
+    uint32_t motor, track, side, writing; /* PuAE: one side for every drive, as int32_t */
     uint32_t disk_in;
-    uint32_t write_protected;
-    uint32_t type;
+    uint32_t write_protected; /* what the drive reports: 1 for an empty drive too */
+    uint32_t type; /* with present: 0 3.5" DD, 1 3.5" HD, 2 5.25" SD, more a core's own */
 } PkcDriveState;
 
 typedef struct PkcDriveBridgeState
@@ -540,6 +603,18 @@ typedef struct PkcDmaRecordRef
     int32_t hpos, vpos; /* the table's dimensions */
 } PkcDmaRecordRef;
 
+/* PKC_SNAP_INDEX_FRAME: this header, then `lines` line headers of `line_header_size` bytes (the
+ * core's layout in ABI 0.x), then `lines` rows of `line_bytes` colour indices. */
+typedef struct PkcIndexFrame
+{
+    uint32_t size;
+    uint32_t lines;
+    uint32_t line_header_size;
+    uint32_t line_bytes;
+    int32_t line_shift; /* a line index << line_shift is its scanline (1: lines doubled) */
+    uint32_t reserved;
+} PkcIndexFrame;
+
 typedef struct PkcAudioFilter
 {
     uint32_t size;
@@ -563,12 +638,16 @@ typedef struct PkcCopperState
     uint16_t vpos, hpos;
 } PkcCopperState;
 
-/* What fired, for the last stop with reason PKC_STOP_CONDITION. */
+/* What fired, for the last run in which a condition did (PkcStop::fired): each kind that fired
+ * fills its own fields; id and kind name the one run() reported. */
 typedef struct PkcStopHit
 {
     uint32_t size;
     uint32_t id;
     uint32_t kind; /* PKC_COND_* */
+    /* INSTRUCTIONS: pc = where it stopped (addr when the PC was reached; otherwise the budget ran
+     * out), addr = the condition's, value = the instructions run. COPPER: copper_*, and vpos and
+     * hpos where the copper was. */
     uint32_t pc;
     uint32_t addr, value;
     uint32_t access; /* PKC_ACCESS_* */
@@ -589,7 +668,9 @@ typedef struct PkcDebugGate
     int32_t boot_rom_type, force;
 } PkcDebugGate;
 
-/* Header of array snapshots that carry a generation. */
+/* Header of array snapshots that carry a generation. Records past cap are left out: `count` says
+ * how many came, and `needed` what all of them take; a buffer of the header alone reads the
+ * generation. */
 typedef struct PkcSnapHeader
 {
     uint32_t size;
@@ -628,14 +709,16 @@ typedef struct PkcFrameTimingSite
 /* ---- Stop conditions ------------------------------------------------------------------------- */
 
 enum {
-    PKC_COND_PC = 1,             /* addr; count = hit count before it fires; expr = condition */
-    PKC_COND_MEMORY = 2,         /* addr..end; access; value/mask; width */
-    PKC_COND_EXCEPTION = 3,      /* vectors = bit mask of vector numbers 0-63 */
-    PKC_COND_BEAM = 4,           /* vpos, hpos */
-    PKC_COND_BOOTBLOCK = 5,      /* the boot block's entry */
-    PKC_COND_COPPER = 6,         /* the next copper instruction, or addr */
-    PKC_COND_BLIT = 7,           /* event = PKC_BLIT_START / PKC_BLIT_END */
-    PKC_COND_DISK = 8,           /* event = disk event kind; drive, track (vpos), side (hpos) */
+    PKC_COND_PC = 1,        /* addr; count = hit count before it fires; expr = condition */
+    PKC_COND_MEMORY = 2,    /* addr..end; access; value/mask; width */
+    PKC_COND_EXCEPTION = 3, /* vectors = bit mask of vector numbers 0-63 */
+    PKC_COND_BEAM = 4,      /* vpos, hpos */
+    PKC_COND_BOOTBLOCK = 5, /* the boot block's entry */
+    PKC_COND_COPPER = 6,    /* the next copper instruction, or addr */
+    PKC_COND_BLIT = 7,      /* event = PKC_BLIT_START / PKC_BLIT_END */
+    PKC_COND_DISK = 8,      /* event = disk event kind; drive, track (vpos), side (hpos) */
+    /* (PuAE's DISK: event = 0 any transfer, 1 read, 2 write; vpos = cylinder, hpos = side, value =
+     * sector, each 0xFFFFFFFF for any; addr..end = the DMA window, end 0 = any.) */
     PKC_COND_REGISTER_WRITE = 9, /* addr = custom register offset */
     PKC_COND_ICOUNT = 10,        /* count = absolute instruction count */
     PKC_COND_GUEST_DEBUG = 11,   /* the guest's debug calls (uaelib, debug registers) */
@@ -695,9 +778,9 @@ enum {
     PKC_STREAM_DISK_WRITE = 10,   /* PkcDiskWriteRecord */
     PKC_STREAM_IDLE = 11,         /* PkcIdleRecord */
     PKC_STREAM_AUDIO = 12,        /* PkcAudioRecord; index = channel */
-    PKC_STREAM_MEMWATCH = 13,     /* PkcMemwatchRecord */
+    PKC_STREAM_MEMWATCH = 13,     /* PkcMemwatchRecord; extra = the core's vsync count */
     PKC_STREAM_SERIAL_OUT = 14,   /* bytes */
-    PKC_STREAM_FRAME_TIMING = 16, /* PkcFrameTimingRecord */
+    PKC_STREAM_FRAME_TIMING = 16, /* PkcFrameTimingRecord; extra = 4 capturing, 8 sites full */
     PKC_STREAM_CD = 17,           /* PuAE wire format (CD command trace) */
     PKC_STREAM_BUS = 18,          /* PuAE wire format (bus errors) */
     PKC_STREAM_CHIPCHECK = 19,    /* PuAE wire format */
@@ -722,7 +805,8 @@ typedef struct PkcStreamConfig
 } PkcStreamConfig;
 
 enum {
-    PKC_STREAM_OVERFLOW = 1u << 0, /* the ring wrapped: records before `first` are gone */
+    PKC_STREAM_OVERFLOW = 1u << 0,  /* the ring wrapped: records before `first` are gone */
+    PKC_STREAM_CAPTURING = 1u << 1, /* the capture switch is on (CHIPCHECK, SMC, CPU_WAIT) */
 };
 
 typedef struct PkcStreamInfo
@@ -1044,6 +1128,8 @@ typedef struct PkcApi
     PkcStatus (*state_load)(PkcCore* core, const void* buffer, size_t size);
 
     /* ---- Inspect */
+    /* Bytes as the bus holds them (words big-endian). PKC_MEM_PEEK reads nothing a read would
+       change; a register it can't read that way is PKC_E_NOT_FOUND. */
     PkcStatus (*read_memory)(PkcCore* core, uint32_t space, uint32_t addr, void* buf, size_t len,
                              uint32_t flags);
     PkcStatus (*write_memory)(PkcCore* core, uint32_t space, uint32_t addr, const void* buf,
@@ -1055,20 +1141,40 @@ typedef struct PkcApi
                              uint32_t* written);
     PkcStatus (*assemble)(PkcCore* core, uint32_t addr, const char* text, uint16_t* words,
                           size_t cap, size_t* count);
-    /* WinUAE's debugger console: one command, its output. */
+    /* WinUAE's debugger console: one command, its output, cut to fit cap (a NUL included);
+     *needed is the length written. */
     PkcStatus (*debug_command)(PkcCore* core, const char* command, char* out, size_t cap,
                                size_t* needed);
 
     /* ---- Stop conditions */
     PkcStatus (*stop_add)(PkcCore* core, const PkcStopCond* cond, uint32_t* id);
     PkcStatus (*stop_remove)(PkcCore* core, uint32_t id);
+    /* The live conditions: *count = how many; up to cap of them into ids and conds (either may be
+     * NULL). A one-shot condition goes when it fires. An INSTRUCTIONS condition's count is the
+     * budget it has left. */
     PkcStatus (*stop_list)(PkcCore* core, uint32_t* ids, PkcStopCond* conds, size_t cap,
                            size_t* count);
 
     /* ---- Event streams */
     PkcStatus (*stream_config)(PkcCore* core, uint32_t kind, uint32_t index,
                                const PkcStreamConfig* config);
-    /* Records from *cursor on, up to cap; *cursor moves past them. Cursor 0 = the oldest held. */
+    /* Records from *cursor on, up to cap; *cursor moves past them. Cursor 0 = the oldest held.
+       SERIAL_OUT, MEMWATCH, GUEST_DEBUG and FRAME_TIMING are drained: each record is handed out
+       once, whatever the cursor. cap 0 reads only the info.
+       BPLPT, SPRPT, BLIT, IDLE and COPPER hold what came since their last stream_clear: the
+       cursor counts from it, and each clear moves `generation`. CPU_TRACE (index 0 the ring, 1
+       the last whole frame) and AUDIO (index = channel) read the same way; their stream_config
+       switches capture, and a clear empties every index. BLIT's `extra` is 1 while its words are
+       captured. BLIT_VIS is the last frame's spans; its stream_config switches the map, and a
+       clear empties it. DISK_WRITE and DISK_DMA read the same way too; DISK_DMA's records point
+       into stream_payload, which a clear rewinds. So do CD, CHIPCHECK, SMC and DEBUG_DRAW, whose
+       `lost` is what found no room (SMC: `extra` = the code words seen; DEBUG_DRAW: `generation`
+       is the core's, `extra` the calls). CHIPCHECK, SMC and CPU_WAIT set PKC_STREAM_CAPTURING
+       while switched on. CPU_WAIT has no records: `extra` is 1 on, 2 a whole frame recorded, 4
+       a cycle-exact CPU, and the data is PKC_SNAP_CPU_WAIT_FRAME.
+       REG_WRITE, IRQ and BUS keep the newest: the cursor is the core's count of entries, a
+       reader that keeps it takes each once, and past cap the newest come and `lost` counts the
+       rest. */
     PkcStatus (*stream_read)(PkcCore* core, uint32_t kind, uint32_t index, uint64_t* cursor,
                              void* records, size_t cap, PkcStreamInfo* info);
     PkcStatus (*stream_clear)(PkcCore* core, uint32_t kind, uint32_t index);
