@@ -1,0 +1,6 @@
+/* peekaboo_core exports one symbol; everything else, including code that asks for default
+   visibility (tinyxml2.h), stays inside the library. */
+{
+    global: peekaboo_core_get_api;
+    local: *;
+};

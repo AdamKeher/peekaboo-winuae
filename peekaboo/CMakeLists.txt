@@ -181,8 +181,17 @@ get_directory_property(upstream_libraries DIRECTORY "${WINUAE_ROOT}"
 find_package(Threads REQUIRED)
 target_link_libraries(peekaboo_core PRIVATE ZLIB::ZLIB Threads::Threads ${upstream_libraries})
 if(WIN32)
-    # One DLL with no MinGW runtime DLLs beside it.
+    # One DLL with no MinGW runtime DLLs beside it. Only PKC_EXPORT (dllexport) is exported.
     target_link_options(peekaboo_core PRIVATE -static -static-libgcc -static-libstdc++)
+elseif(APPLE)
+    target_link_options(peekaboo_core PRIVATE
+        "LINKER:-exported_symbols_list,${CMAKE_CURRENT_LIST_DIR}/peekaboo_core.exports")
+else()
+    # An exported symbol could be bound to the host's own copy of the same name.
+    target_link_options(peekaboo_core PRIVATE
+        "LINKER:--version-script=${CMAKE_CURRENT_LIST_DIR}/peekaboo_core.map")
+    set_property(TARGET peekaboo_core APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_CURRENT_LIST_DIR}/peekaboo_core.map")
 endif()
 
 # --- pkc_run: drives the library through PkcApi (phase 0's measuring stick) ---------------------
