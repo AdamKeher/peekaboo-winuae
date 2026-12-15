@@ -1021,7 +1021,8 @@ typedef struct PkcApi
     PkcStatus (*get_frame)(PkcCore* core, PkcFrame* frame);
     /* Draws the current frame again from the chipset state (after a mask changed). */
     PkcStatus (*redraw)(PkcCore* core);
-    /* Interleaved stereo int16 at the configured rate; returns frames copied. */
+    /* Interleaved stereo int16 at the configured rate; returns frames copied. buffer NULL:
+     * returns the frames waiting, reading none. */
     size_t (*read_audio)(PkcCore* core, int16_t* buffer, size_t max_frames);
     size_t (*poll_events)(PkcCore* core, PkcEvent* events, size_t cap);
 

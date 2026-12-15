@@ -498,10 +498,11 @@ size_t api_read_audio(PkcCore* core, int16_t* buffer, size_t max_frames)
         return 0;
     }
     std::lock_guard<std::mutex> lock(g_audio_mutex);
-    const size_t frames = std::min(max_frames, g_audio.size() / 2);
-    if (buffer) {
-        std::copy(g_audio.begin(), g_audio.begin() + ptrdiff_t(frames * 2), buffer);
+    if (!buffer) {
+        return g_audio.size() / 2; // the frames waiting; none read
     }
+    const size_t frames = std::min(max_frames, g_audio.size() / 2);
+    std::copy(g_audio.begin(), g_audio.begin() + ptrdiff_t(frames * 2), buffer);
     g_audio.erase(g_audio.begin(), g_audio.begin() + ptrdiff_t(frames * 2));
     return frames;
 }
