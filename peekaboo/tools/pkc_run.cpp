@@ -261,6 +261,65 @@ std::string builtin_config(const Options& o)
 
 } // namespace
 
+
+// The calls this core doesn't implement yet must say so (PKC_E_UNSUPPORTED), never crash or
+// pretend; and a library makes one machine at a time.
+static bool check_table(const PkcApi* api, PkcCore* core, const PkcHost* host)
+{
+    int unsupported = 0;
+    bool ok = true;
+    auto expect = [&](const char* name, PkcStatus got) {
+        if (got == PKC_E_UNSUPPORTED) {
+            unsupported++;
+        } else {
+            fprintf(stderr, "pkc_run: %s returned %d, not PKC_E_UNSUPPORTED\n", name, int(got));
+            ok = false;
+        }
+    };
+    char buf[64];
+    size_t needed = 0;
+    int64_t knob = 0;
+    uint64_t icount = 0;
+    uint32_t id = 0;
+    PkcApplyResult applied{};
+    applied.size = sizeof applied;
+    PkcMediaInfo media{};
+    media.size = sizeof media;
+    expect("apply_config", api->apply_config(core, "", &applied));
+    expect("get_config", api->get_config(core, PKC_CONFIG_EFFECTIVE, buf, sizeof buf, &needed));
+    expect("redraw", api->redraw(core));
+    expect("media_eject", api->media_eject(core, PKC_MEDIA_DF0));
+    expect("media_get", api->media_get(core, PKC_MEDIA_DF0, &media));
+    expect("state_size", api->state_size(core, &needed));
+    expect("read_memory", api->read_memory(core, PKC_SPACE_CPU, 0, buf, 4, PKC_MEM_PEEK));
+    expect("get_snapshot", api->get_snapshot(core, PKC_SNAP_CPU, 0, buf, sizeof buf, &needed));
+    expect("stop_remove", api->stop_remove(core, 1));
+    expect("stream_clear", api->stream_clear(core, PKC_STREAM_COPPER, 0));
+    expect("knob_get", api->knob_get(core, PKC_KNOB_BITPLANE_MASK, 0, &knob));
+    expect("rev_get_icount", api->rev_get_icount(core, &icount));
+    expect("action", api->action(core, PKC_ACTION_FREEZE, nullptr, 0));
+    expect("clipboard_get", api->clipboard_get(core, PKC_CLIP_TEXT, buf, sizeof buf, &needed));
+    expect("cputest_end", api->cputest_end(core));
+    expect("extract_archive", api->extract_archive("", ""));
+    (void)id;
+
+    PkcCore* second = nullptr;
+    const PkcStatus again = api->create(host, &second);
+    if (again != PKC_E_STATE) {
+        fprintf(stderr, "pkc_run: a second create returned %d, not PKC_E_STATE\n", int(again));
+        ok = false;
+    }
+    PkcCaps caps{};
+    caps.size = sizeof caps;
+    if (api->get_caps(core, &caps) != PKC_OK) {
+        fprintf(stderr, "pkc_run: get_caps: %s\n", api->last_error());
+        ok = false;
+    }
+    printf("table  %d calls PKC_E_UNSUPPORTED, second create PKC_E_STATE, caps until 0x%x\n",
+           unsupported, unsigned(caps.until_mask));
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     const Options o = parse(argc, argv);
@@ -296,12 +355,25 @@ int main(int argc, char** argv)
     host.system_dir = save_dir.c_str();
     host.save_dir = save_dir.c_str();
     host.audio_rate = 44100;
-    const PkcApi* api = get_api(PKC_ABI_MAJOR, &host);
+    const PkcApi* api = get_api(PKC_ABI_MAJOR);
     if (!api) {
         fprintf(stderr, "pkc_run: the core doesn't speak ABI %u\n", unsigned(PKC_ABI_MAJOR));
         return 1;
     }
     printf("core %s, ABI %u.%u\n", api->version, unsigned(api->abi_major), unsigned(api->abi_minor));
+    if (api->size < sizeof(PkcApi)) {
+        fprintf(stderr, "pkc_run: the core's table is %u bytes, this header's %u\n",
+                unsigned(api->size), unsigned(sizeof(PkcApi)));
+        return 1;
+    }
+    PkcCore* core = nullptr;
+    if (api->create(&host, &core) != PKC_OK || !core) {
+        fprintf(stderr, "pkc_run: create: %s\n", api->last_error());
+        return 1;
+    }
+    if (!check_table(api, core, &host)) {
+        return 1;
+    }
 
     std::string config;
     if (!o.config.empty()) {
@@ -312,7 +384,7 @@ int main(int argc, char** argv)
     } else {
         config = builtin_config(o);
     }
-    if (api->configure(config.c_str()) != PKC_OK) {
+    if (api->configure(core, config.c_str()) != PKC_OK) {
         fprintf(stderr, "pkc_run: configure: %s\n", api->last_error());
         return 1;
     }
@@ -322,14 +394,14 @@ int main(int argc, char** argv)
     uint64_t audio_hash = 1469598103934665603ull;
     auto drain_audio = [&]() {
         size_t n;
-        while ((n = api->read_audio(audio.data(), audio.size() / 2)) > 0) {
+        while ((n = api->read_audio(core, audio.data(), audio.size() / 2)) > 0) {
             audio_frames += n;
             audio_hash = fnv1a(audio.data(), n * 4, audio_hash);
         }
     };
     auto print_hash = [&](uint32_t frame) {
         PkcFrame f{};
-        if (api->get_frame(&f) != PKC_OK) {
+        if (api->get_frame(core, &f) != PKC_OK) {
             printf("frame %5u  (no picture: %s)\n", frame, api->last_error());
             return;
         }
@@ -361,7 +433,7 @@ int main(int argc, char** argv)
         req.size = sizeof req;
         req.until = PKC_UNTIL_FRAMES;
         req.count = o.frames;
-        if (api->run(&req, &stop) != PKC_OK) {
+        if (api->run(core, &req, &stop) != PKC_OK) {
             fprintf(stderr, "pkc_run: run: %s\n", api->last_error());
             return 1;
         }
@@ -372,7 +444,7 @@ int main(int argc, char** argv)
         req.size = sizeof req;
         req.until = PKC_UNTIL_FRAME_END;
         while (done < o.frames) {
-            if (api->run(&req, &stop) != PKC_OK) {
+            if (api->run(core, &req, &stop) != PKC_OK) {
                 fprintf(stderr, "pkc_run: run: %s\n", api->last_error());
                 return 1;
             }
@@ -402,7 +474,7 @@ int main(int argc, char** argv)
 
     if (!o.png.empty()) {
         PkcFrame f{};
-        if (api->get_frame(&f) == PKC_OK && write_png(o.png, f)) {
+        if (api->get_frame(core, &f) == PKC_OK && write_png(o.png, f)) {
             printf("wrote  %s\n", o.png.c_str());
         } else {
             fprintf(stderr, "pkc_run: can't write %s\n", o.png.c_str());
@@ -410,7 +482,7 @@ int main(int argc, char** argv)
     }
 
     const auto t1 = clock::now();
-    api->shutdown();
+    api->destroy(core);
     printf("shutdown %.1f ms\n", std::chrono::duration<double, std::milli>(clock::now() - t1).count());
     if (g_log_file) fclose(g_log_file);
     return 0;

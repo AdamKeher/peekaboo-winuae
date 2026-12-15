@@ -15,8 +15,12 @@
  * the host paces the machine by when it calls run(). Warp's frame skipping is undone at each
  * frame end.
  *
- * Phase 0 subset: configure, run (FRAME_END, FRAMES), request_stop, get_frame, read_audio,
- * push_input (keys), shutdown. The rest returns PKC_E_UNSUPPORTED.
+ * One machine per loaded library: create() hands out the one PkcCore, and a second create() is
+ * PKC_E_STATE until destroy(). destroy() quits the machine.
+ *
+ * Phase 0 subset: create, destroy, get_caps, configure, reset, run (FRAME_END, FRAMES,
+ * STOP_ONLY), request_stop, get_av_info, get_frame, read_audio, push_input (keys). Every other
+ * call returns PKC_E_UNSUPPORTED.
  */
 #include "sysconfig.h"
 #include "sysdeps.h"
@@ -37,6 +41,7 @@
 
 #include "layer.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -54,9 +59,17 @@
 #define PEEKABOO_WINUAE_VERSION "unknown"
 #endif
 
+// The one machine's handle.
+struct PkcCore
+{
+    int unused;
+};
+
 namespace {
 
+PkcCore g_core{};
 PkcHost g_host{};
+bool g_created = false;        // host thread only
 std::string g_system_dir;
 std::string g_save_dir;
 thread_local std::string t_error;
@@ -195,14 +208,111 @@ const char* api_last_error(void)
     return t_error.c_str();
 }
 
-PkcStatus api_configure(const char* uae_text)
+// od-unix splits paths on '/', and Windows takes '/' everywhere.
+std::string generic_path(const char* path)
 {
-    if (!uae_text) {
-        return fail(PKC_E_ARGUMENT, "configure: no configuration");
+    std::string out = path ? path : "";
+#ifdef _WIN32
+    for (char& c : out) {
+        if (c == '\\') {
+            c = '/';
+        }
+    }
+#endif
+    return out;
+}
+
+PkcStatus check(PkcCore* core, const char* what)
+{
+    if (!core || !g_created) {
+        return fail(PKC_E_ARGUMENT, std::string(what) + ": no core");
+    }
+    return PKC_OK;
+}
+
+PkcStatus api_create(const PkcHost* host, PkcCore** out)
+{
+    if (!out) {
+        return fail(PKC_E_ARGUMENT, "create: no out");
+    }
+    if (g_created) {
+        return fail(PKC_E_STATE, "create: this library has a machine already");
+    }
+    g_host = PkcHost{};
+    g_audio_rate = 44100;
+    if (host) {
+        const size_t n = std::min<size_t>(host->size, sizeof(PkcHost));
+        memcpy(&g_host, host, n);
+        g_system_dir = generic_path(host->system_dir);
+        g_save_dir = generic_path(host->save_dir);
+        if (n >= offsetof(PkcHost, audio_rate) + sizeof(uint32_t) && host->audio_rate) {
+            g_audio_rate = int(host->audio_rate);
+        }
+    }
+    g_created = true;
+    *out = &g_core;
+    return PKC_OK;
+}
+
+void api_destroy(PkcCore* core)
+{
+    if (core != &g_core || !g_created) {
+        return;
     }
     if (g_started) {
-        return fail(PKC_E_STATE, "configure: a machine already exists; shut down and reload the "
-                                 "library to build another");
+        g_quit.store(true);
+        std::unique_lock<std::mutex> lock(g_mutex);
+        // Hand the machine over until it has quit; each frame end on the way hands it back.
+        while (!g_exited) {
+            g_owner = Owner::Emulator;
+            g_cv.notify_all();
+            g_cv.wait(lock, [] { return g_owner == Owner::Host; });
+        }
+        lock.unlock();
+        if (g_thread.joinable()) {
+            g_thread.join();
+        }
+    }
+    g_configured = false;
+    g_created = false;
+}
+
+PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
+{
+    if (PkcStatus s = check(core, "get_caps"); s != PKC_OK) {
+        return s;
+    }
+    if (!caps) {
+        return fail(PKC_E_ARGUMENT, "get_caps: no caps");
+    }
+    PkcCaps out{};
+    out.size = sizeof(PkcCaps);
+    out.until_mask = (1u << PKC_UNTIL_FRAME_END) | (1u << PKC_UNTIL_FRAMES) |
+                     (1u << PKC_UNTIL_STOP_ONLY);
+    out.input_mask = 1u << PKC_INPUT_KEY;
+    const size_t n = std::min<size_t>(caps->size ? caps->size : sizeof(PkcCaps), sizeof(PkcCaps));
+    memcpy(caps, &out, n);
+    caps->size = uint32_t(n);
+    return PKC_OK;
+}
+
+PkcStatus api_configure(PkcCore* core, const char* uae_text)
+{
+    if (PkcStatus s = check(core, "configure"); s != PKC_OK) {
+        return s;
+    }
+    if (!uae_text) {
+        // No machine. Once one has run, only destroy() takes it down.
+        if (g_started) {
+            return fail(PKC_E_STATE, "configure: a machine has run; destroy the core to take it "
+                                     "down");
+        }
+        g_configured = false;
+        return PKC_OK;
+    }
+    if (g_started) {
+        return fail(PKC_E_STATE, "configure: a machine already exists; destroy the core and "
+                                 "reload the library to build another");
     }
     ensure_dir(g_save_dir);
 
@@ -264,8 +374,11 @@ PkcStatus api_configure(const char* uae_text)
     return PKC_OK;
 }
 
-PkcStatus api_run(const PkcRunRequest* request, PkcStop* stop)
+PkcStatus api_run(PkcCore* core, const PkcRunRequest* request, PkcStop* stop)
 {
+    if (PkcStatus s = check(core, "run"); s != PKC_OK) {
+        return s;
+    }
     if (!request || !stop) {
         return fail(PKC_E_ARGUMENT, "run: no request or stop");
     }
@@ -305,18 +418,26 @@ PkcStatus api_run(const PkcRunRequest* request, PkcStop* stop)
         g_cv.notify_all();
     }
     g_cv.wait(lock, [] { return g_owner == Owner::Host; });
-    *stop = g_stop;
+    const size_t n = std::min<size_t>(stop->size ? stop->size : sizeof(PkcStop), sizeof(PkcStop));
+    memcpy(stop, &g_stop, n);
+    stop->size = uint32_t(n);
     return PKC_OK;
 }
 
-PkcStatus api_request_stop(void)
+PkcStatus api_request_stop(PkcCore* core)
 {
+    if (PkcStatus s = check(core, "request_stop"); s != PKC_OK) {
+        return s;
+    }
     g_stop_requested.store(true);
     return PKC_OK;
 }
 
-PkcStatus api_reset(uint32_t kind)
+PkcStatus api_reset(PkcCore* core, uint32_t kind)
 {
+    if (PkcStatus s = check(core, "reset"); s != PKC_OK) {
+        return s;
+    }
     if (!g_started) {
         return fail(PKC_E_STATE, "reset: no machine");
     }
@@ -335,28 +456,30 @@ PkcStatus api_reset(uint32_t kind)
     }
 }
 
-PkcStatus api_shutdown(void)
+PkcStatus api_get_av_info(PkcCore* core, PkcAvInfo* info)
 {
-    if (g_started) {
-        g_quit.store(true);
-        std::unique_lock<std::mutex> lock(g_mutex);
-        // Hand the machine over until it has quit; each frame end on the way hands it back.
-        while (!g_exited) {
-            g_owner = Owner::Emulator;
-            g_cv.notify_all();
-            g_cv.wait(lock, [] { return g_owner == Owner::Host; });
-        }
-        lock.unlock();
-        if (g_thread.joinable()) {
-            g_thread.join();
-        }
+    if (PkcStatus s = check(core, "get_av_info"); s != PKC_OK) {
+        return s;
     }
-    g_configured = false;
+    if (!info) {
+        return fail(PKC_E_ARGUMENT, "get_av_info: no info");
+    }
+    PkcAvInfo out{};
+    out.size = sizeof(PkcAvInfo);
+    out.fps = (g_started && vblank_hz > 0) ? double(vblank_hz) : 50.0;
+    out.sample_rate = double(g_audio_rate);
+    out.base_width = out.max_width = g_frame.width;
+    out.base_height = out.max_height = g_frame.height;
+    out.aspect = 0.0f;
+    *info = out;
     return PKC_OK;
 }
 
-PkcStatus api_get_frame(PkcFrame* frame)
+PkcStatus api_get_frame(PkcCore* core, PkcFrame* frame)
 {
+    if (PkcStatus s = check(core, "get_frame"); s != PKC_OK) {
+        return s;
+    }
     if (!frame) {
         return fail(PKC_E_ARGUMENT, "get_frame: no frame");
     }
@@ -369,8 +492,11 @@ PkcStatus api_get_frame(PkcFrame* frame)
     return PKC_OK;
 }
 
-size_t api_read_audio(int16_t* buffer, size_t max_frames)
+size_t api_read_audio(PkcCore* core, int16_t* buffer, size_t max_frames)
 {
+    if (check(core, "read_audio") != PKC_OK) {
+        return 0;
+    }
     std::lock_guard<std::mutex> lock(g_audio_mutex);
     const size_t frames = std::min(max_frames, g_audio.size() / 2);
     if (buffer) {
@@ -380,8 +506,16 @@ size_t api_read_audio(int16_t* buffer, size_t max_frames)
     return frames;
 }
 
-PkcStatus api_push_input(const PkcInput* events, size_t count)
+size_t api_poll_events(PkcCore*, PkcEvent*, size_t)
 {
+    return 0;
+}
+
+PkcStatus api_push_input(PkcCore* core, const PkcInput* events, size_t count)
+{
+    if (PkcStatus s = check(core, "push_input"); s != PKC_OK) {
+        return s;
+    }
     if (!events && count) {
         return fail(PKC_E_ARGUMENT, "push_input: no events");
     }
@@ -395,34 +529,57 @@ PkcStatus api_push_input(const PkcInput* events, size_t count)
     return PKC_OK;
 }
 
-size_t api_state_size(void)
+// ---- Not implemented yet: PKC_E_UNSUPPORTED -----------------------------------------------------
+
+PkcStatus unsupported(const char* what)
 {
-    return 0;
+    return fail(PKC_E_UNSUPPORTED, std::string(what) + ": not implemented yet");
 }
 
-PkcStatus api_state_save(void*, size_t)
-{
-    return fail(PKC_E_UNSUPPORTED, "state_save: not in phase 0");
-}
-
-PkcStatus api_state_load(const void*, size_t)
-{
-    return fail(PKC_E_UNSUPPORTED, "state_load: not in phase 0");
-}
-
-// od-unix splits paths on '/', and Windows takes '/' everywhere.
-std::string generic_path(const char* path)
-{
-    std::string out = path ? path : "";
-#ifdef _WIN32
-    for (char& c : out) {
-        if (c == '\\') {
-            c = '/';
-        }
-    }
-#endif
-    return out;
-}
+PkcStatus api_apply_config(PkcCore*, const char*, PkcApplyResult*) { return unsupported("apply_config"); }
+PkcStatus api_get_config(PkcCore*, uint32_t, char*, size_t, size_t*) { return unsupported("get_config"); }
+PkcStatus api_redraw(PkcCore*) { return unsupported("redraw"); }
+PkcStatus api_media_insert(PkcCore*, uint32_t, const PkcMediaRequest*) { return unsupported("media_insert"); }
+PkcStatus api_media_eject(PkcCore*, uint32_t) { return unsupported("media_eject"); }
+PkcStatus api_media_get(PkcCore*, uint32_t, PkcMediaInfo*) { return unsupported("media_get"); }
+PkcStatus api_media_set_flags(PkcCore*, uint32_t, uint32_t) { return unsupported("media_set_flags"); }
+PkcStatus api_media_read_track(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("media_read_track"); }
+PkcStatus api_state_size(PkcCore*, size_t*) { return unsupported("state_size"); }
+PkcStatus api_state_save(PkcCore*, void*, size_t) { return unsupported("state_save"); }
+PkcStatus api_state_load(PkcCore*, const void*, size_t) { return unsupported("state_load"); }
+PkcStatus api_read_memory(PkcCore*, uint32_t, uint32_t, void*, size_t, uint32_t) { return unsupported("read_memory"); }
+PkcStatus api_write_memory(PkcCore*, uint32_t, uint32_t, const void*, size_t, uint32_t) { return unsupported("write_memory"); }
+PkcStatus api_get_snapshot(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("get_snapshot"); }
+PkcStatus api_set_register(PkcCore*, uint32_t, uint32_t, uint32_t) { return unsupported("set_register"); }
+PkcStatus api_disassemble(PkcCore*, uint32_t, uint32_t, PkcDisasmLine*, uint32_t*) { return unsupported("disassemble"); }
+PkcStatus api_assemble(PkcCore*, uint32_t, const char*, uint16_t*, size_t, size_t*) { return unsupported("assemble"); }
+PkcStatus api_debug_command(PkcCore*, const char*, char*, size_t, size_t*) { return unsupported("debug_command"); }
+PkcStatus api_stop_add(PkcCore*, const PkcStopCond*, uint32_t*) { return unsupported("stop_add"); }
+PkcStatus api_stop_remove(PkcCore*, uint32_t) { return unsupported("stop_remove"); }
+PkcStatus api_stop_list(PkcCore*, uint32_t*, PkcStopCond*, size_t, size_t*) { return unsupported("stop_list"); }
+PkcStatus api_stream_config(PkcCore*, uint32_t, uint32_t, const PkcStreamConfig*) { return unsupported("stream_config"); }
+PkcStatus api_stream_read(PkcCore*, uint32_t, uint32_t, uint64_t*, void*, size_t, PkcStreamInfo*) { return unsupported("stream_read"); }
+PkcStatus api_stream_clear(PkcCore*, uint32_t, uint32_t) { return unsupported("stream_clear"); }
+PkcStatus api_stream_payload(PkcCore*, uint32_t, uint64_t, void*, size_t, size_t*) { return unsupported("stream_payload"); }
+PkcStatus api_knob_set(PkcCore*, uint32_t, uint32_t, int64_t) { return unsupported("knob_set"); }
+PkcStatus api_knob_get(PkcCore*, uint32_t, uint32_t, int64_t*) { return unsupported("knob_get"); }
+PkcStatus api_knob_set_block(PkcCore*, uint32_t, uint32_t, const void*, size_t) { return unsupported("knob_set_block"); }
+PkcStatus api_knob_get_block(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("knob_get_block"); }
+PkcStatus api_rev_get_icount(PkcCore*, uint64_t*) { return unsupported("rev_get_icount"); }
+PkcStatus api_rev_set_icount(PkcCore*, uint64_t) { return unsupported("rev_set_icount"); }
+PkcStatus api_rev_ring_pc(PkcCore*, uint64_t, uint32_t*) { return unsupported("rev_ring_pc"); }
+PkcStatus api_rev_ring_find(PkcCore*, uint64_t, uint64_t, const uint32_t*, size_t, uint64_t*) { return unsupported("rev_ring_find"); }
+PkcStatus api_action(PkcCore*, uint32_t, const void*, size_t) { return unsupported("action"); }
+PkcStatus api_clipboard_put(PkcCore*, uint32_t, const void*, size_t) { return unsupported("clipboard_put"); }
+PkcStatus api_clipboard_get(PkcCore*, uint32_t, void*, size_t, size_t*) { return unsupported("clipboard_get"); }
+PkcStatus api_cputest_begin(PkcCore*) { return unsupported("cputest_begin"); }
+PkcStatus api_cputest_run(PkcCore*, void*, size_t, const uint32_t*, size_t, const uint32_t*, uint8_t*, size_t) { return unsupported("cputest_run"); }
+PkcStatus api_cputest_end(PkcCore*) { return unsupported("cputest_end"); }
+PkcStatus api_identify_rom(const char*, const char*, PkcRomInfo*) { return unsupported("identify_rom"); }
+PkcStatus api_extract_archive(const char*, const char*) { return unsupported("extract_archive"); }
+PkcStatus api_whdload_prepare(const PkcWhdloadRequest*, PkcWhdloadResult*) { return unsupported("whdload_prepare"); }
+PkcStatus api_drive_bridge_drivers(char*, size_t, size_t*) { return unsupported("drive_bridge_drivers"); }
+PkcStatus api_drive_bridge_ports(char*, size_t, size_t*) { return unsupported("drive_bridge_ports"); }
 
 const PkcApi g_api = {
     sizeof(PkcApi),
@@ -430,17 +587,62 @@ const PkcApi g_api = {
     PKC_ABI_MINOR,
     PEEKABOO_CORE_VERSION "+winuae-" PEEKABOO_WINUAE_VERSION,
     api_last_error,
+    api_create,
+    api_destroy,
+    api_get_caps,
     api_configure,
+    api_apply_config,
+    api_get_config,
     api_reset,
-    api_shutdown,
     api_run,
     api_request_stop,
+    api_get_av_info,
     api_get_frame,
+    api_redraw,
     api_read_audio,
+    api_poll_events,
     api_push_input,
+    api_media_insert,
+    api_media_eject,
+    api_media_get,
+    api_media_set_flags,
+    api_media_read_track,
     api_state_size,
     api_state_save,
     api_state_load,
+    api_read_memory,
+    api_write_memory,
+    api_get_snapshot,
+    api_set_register,
+    api_disassemble,
+    api_assemble,
+    api_debug_command,
+    api_stop_add,
+    api_stop_remove,
+    api_stop_list,
+    api_stream_config,
+    api_stream_read,
+    api_stream_clear,
+    api_stream_payload,
+    api_knob_set,
+    api_knob_get,
+    api_knob_set_block,
+    api_knob_get_block,
+    api_rev_get_icount,
+    api_rev_set_icount,
+    api_rev_ring_pc,
+    api_rev_ring_find,
+    api_action,
+    api_clipboard_put,
+    api_clipboard_get,
+    api_cputest_begin,
+    api_cputest_run,
+    api_cputest_end,
+    api_identify_rom,
+    api_extract_archive,
+    api_whdload_prepare,
+    api_drive_bridge_drivers,
+    api_drive_bridge_ports,
 };
 
 } // namespace
@@ -520,19 +722,10 @@ void peekaboo_hook_frame_end(void)
     }
 }
 
-extern "C" PKC_EXPORT const PkcApi* peekaboo_core_get_api(uint32_t abi_major, const PkcHost* host)
+extern "C" PKC_EXPORT const PkcApi* peekaboo_core_get_api(uint32_t abi_major)
 {
     if (abi_major != PKC_ABI_MAJOR) {
         return nullptr;
-    }
-    if (host) {
-        const size_t n = std::min<size_t>(host->size, sizeof(PkcHost));
-        memcpy(&g_host, host, n);
-        g_system_dir = generic_path(host->system_dir);
-        g_save_dir = generic_path(host->save_dir);
-        if (n >= offsetof(PkcHost, audio_rate) + sizeof(uint32_t) && host->audio_rate) {
-            g_audio_rate = int(host->audio_rate);
-        }
     }
     return &g_api;
 }
