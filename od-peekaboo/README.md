@@ -1,0 +1,92 @@
+# od-peekaboo: WinUAE as Peekaboo's emulator core
+
+This branch (`peekaboo`) is upstream WinUAE (tonioni/WinUAE) at a release tag, plus:
+
+- `peekaboo/CMakeLists.txt`: builds `peekaboo_core` (a shared library) from upstream's own
+  CMake targets, and `pkc_run`, a driver that runs the library from the command line;
+- `od-peekaboo/`: the host layer of a core that lives inside Peekaboo's process: the API
+  (`api.cpp`, implementing `PkcApi` from Peekaboo's `src/core/coreapi/peekaboo_core.h`) and the
+  od-unix backends that a library must not use as they are (window, audio device, signals,
+  console);
+- a few small changes to upstream files, listed below. Keep them few and small: each one is a
+  possible conflict at every merge of a new release.
+
+Updating to a new WinUAE release: `git fetch upstream --tags`, `git merge <tag>`, rebuild,
+run `pkc_run` (below), and compare the hashes with the previous release's.
+
+## Building
+
+```
+cmake -S peekaboo -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DPEEKABOO_CORE_API_DIR=<peekaboo>/src/core/coreapi
+cmake --build <build> --target peekaboo_core pkc_run
+```
+
+On Windows the compiler is MinGW GCC (mingw-w64, posix threads), with zlib and libpng from
+Peekaboo's vcpkg tree (`-DCMAKE_PREFIX_PATH=<vcpkg_installed>/x64-mingw-static`, and
+`-DZLIB_LIBRARY=.../libzs.a -DPNG_LIBRARY=.../libpng16.a`).
+
+## Running
+
+```
+pkc_run --core peekaboo_core.dll --kick kick34005.A500 --frames 1000 --hash-every 50
+pkc_run --core peekaboo_core.dll --kick kick34005.A500 --df0 disk.adf --frames 2000 --png out.png
+```
+
+Two runs with the same arguments print the same hashes, frame for frame, and the same audio
+hash. `PKC_CORE_ARGS` passes WinUAE command-line switches to the core (e.g. `-nomt`).
+
+## What od-peekaboo replaces
+
+On every platform, files of upstream's `winuae_core` target that are left out of the library:
+
+| Upstream file | Replaced by | Why |
+| --- | --- | --- |
+| `od-unix/video_null.cpp` | `od-peekaboo/video.cpp` | frames go to `get_frame()` |
+| `od-unix/sound.cpp` | `od-peekaboo/sound.cpp` | samples go to `read_audio()`; kept in warp mode; no rate adjustment |
+| `od-unix/logging.cpp` | `od-peekaboo/logging.cpp` | the log goes to `PkcHost::log`; no stdin console |
+| `od-unix/support.cpp` | `od-peekaboo/support.cpp` | no signal handlers or alarm in a library; quitting comes from the host |
+
+On Windows only (MinGW), POSIX-only files:
+
+| Upstream file | Replaced by | Why |
+| --- | --- | --- |
+| `od-unix/path_expand.cpp` | `od-peekaboo/win32/path_expand.cpp` | drive letters and UNC paths are absolute |
+| `od-unix/serial.cpp`, `serial_helpers.cpp` | `od-peekaboo/win32/serial.cpp` | termios; **phase 0 stub**, the port is always closed |
+
+And on Windows, POSIX calls MinGW lacks, in `od-peekaboo/win32/posix.cpp`, declared by the
+headers in `od-peekaboo/compat/win32` (on the include path ahead of the system's, and
+`peekaboo_posix.h` force-included): `pread`, `pwrite`, `realpath`, `sysconf`, `statvfs`,
+`utimes`, `symlink` (always fails, as in WinUAE for Windows), `dlopen`/`dlsym`/`dlclose`/
+`dlerror`, `timegm` (`_mkgmtime`), `O_CLOEXEC`; `<arpa/inet.h>` is Winsock and
+`<sys/ioctl.h>` is empty.
+
+`od-peekaboo/upstream_gaps.cpp` defines two variables upstream's shared code uses even with the
+feature that defines them switched off (`avioutput_requested`, `log_a2065`).
+
+## Changes to upstream files
+
+| File | Change |
+| --- | --- |
+| `custom.cpp` | `PEEKABOO_HOOK(frame_end)` at the end of `vsync_handler_render()`, inside `#ifdef PEEKABOO_CORE` |
+| `od-unix/sysconfig.h` | Win64 (LLP64) sizes; the Windows type and call names od-unix defines for itself are left to the real Windows headers under `_WIN32`; `_istalnum` |
+| `od-generic/fsdb_posix.cpp` | `raw_time()`: no `tm_gmtoff` or `st_mtim` under `_WIN32` |
+| `od-unix/filesys_host.cpp` | `unix_local_offset()` and `my_stat()`: the same |
+
+Hooks are declared in `od-peekaboo/peekaboo_hooks.h`, which is force-included into upstream's
+targets, so a hook is one line in an upstream file and needs no `#include`.
+
+## Behaviour the core imposes on the configuration
+
+`configure()` puts `rndseed=1` before the host's configuration (the host can override it) and
+`warp=true` after it:
+
+- WinUAE seeds its random numbers from the clock when `rndseed` is 0 and uses them for a random
+  delay of up to 32767 cycles before the CPU starts, disk timing and power-up memory contents.
+  A fixed seed makes a cold boot the same every time.
+- In warp mode WinUAE never waits for real time; the host paces the machine by calling `run()`.
+  Warp mode also draws one frame in ten on a machine that isn't cycle-exact; the frame-end hook
+  sets `gfx_framerate` back to 1.
+
+WinUAE's host settings (`winuae.ini`) are written to the host's save directory, with every
+path in them pointing at the host's directories, never the user's own WinUAE settings.

@@ -242,7 +242,11 @@ static time_t unix_local_offset(time_t t)
     if (!localtime_r(&t, &lt)) {
         return 0;
     }
+#ifdef _WIN32 /* Peekaboo (MinGW): no tm_gmtoff */
+    return _mkgmtime(&lt) - t;
+#else
     return (time_t)lt.tm_gmtoff;
+#endif
 }
 
 // Converts seconds since 1970 in local time to seconds since 1970 in UTC.
@@ -269,6 +273,8 @@ bool my_stat(const TCHAR *name, struct mystat *ms)
     ms->mtime.tv_sec = (uae_s64)st.st_mtime + unix_local_offset(st.st_mtime);
 #ifdef __APPLE__
     ms->mtime.tv_usec = (uae_s32)(st.st_mtimespec.tv_nsec / 1000);
+#elif defined(_WIN32) /* Peekaboo (MinGW): stat() has whole seconds */
+    ms->mtime.tv_usec = 0;
 #else
     ms->mtime.tv_usec = (uae_s32)(st.st_mtim.tv_nsec / 1000);
 #endif

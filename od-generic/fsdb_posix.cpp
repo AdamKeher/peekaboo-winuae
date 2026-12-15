@@ -165,11 +165,16 @@ static bool raw_time(const char *name, mytimeval *tv)
     struct tm local;
     if (!localtime_r(&st.st_mtime, &local))
 	return false;
+#ifdef _WIN32 /* Peekaboo (MinGW): no tm_gmtoff, and stat() has whole seconds */
+    tv->tv_sec = (uae_s64)st.st_mtime + (uae_s64)(_mkgmtime(&local) - st.st_mtime);
+    tv->tv_usec = 0;
+#else
     tv->tv_sec = (uae_s64)st.st_mtime + local.tm_gmtoff;
 #ifdef __APPLE__
     tv->tv_usec = st.st_mtimespec.tv_nsec / 1000;
 #else
     tv->tv_usec = st.st_mtim.tv_nsec / 1000;
+#endif
 #endif
     return true;
 }

@@ -116,6 +116,10 @@
 #define SIZEOF_LONG 8
 #define SIZEOF_VOID_P 8
 #define CPU_64_BIT 1
+#elif defined(_WIN64) /* LLP64: od-unix built with MinGW for Windows */
+#define SIZEOF_LONG 4
+#define SIZEOF_VOID_P 8
+#define CPU_64_BIT 1
 #else
 #define SIZEOF_LONG 4
 #define SIZEOF_VOID_P 4
@@ -178,6 +182,11 @@ typedef signed long long INT64;
 typedef unsigned long long UINT64;
 #endif
 
+#ifdef _WIN32 /* MinGW: the Windows types and calls below are the real ones */
+#define UBYTE uint8_t
+#define UWORD uint16_t
+#define _istalnum isalnum /* <tchar.h>'s; the rest below are in MinGW's CRT */
+#else
 #define BYTE uint8_t
 #define WORD uint16_t
 #define UBYTE uint8_t
@@ -220,6 +229,7 @@ typedef unsigned long long UINT64;
 #define _timeb timeb
 #define _istalnum isalnum
 #define _daylight daylight
+#endif /* _WIN32 */
 
 static inline long uae_unix_timezone_offset(void)
 {

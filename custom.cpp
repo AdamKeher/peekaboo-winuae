@@ -5030,6 +5030,9 @@ static void vsync_handler_render(void)
 	}
 
 	nextline_how = nln_normal;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(frame_end);
+#endif
 }
 
 static bool vsync_display_rendered;

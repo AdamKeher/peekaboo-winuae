@@ -1,0 +1,23 @@
+/*
+ * peekaboo_hooks.h - the hooks Peekaboo adds to upstream WinUAE files.
+ *
+ * Force-included into every upstream translation unit of peekaboo_core (see
+ * peekaboo/CMakeLists.txt), so a hook in an upstream file is one line and needs no #include:
+ *
+ *     PEEKABOO_HOOK(frame_end);
+ *
+ * Each hook is listed in od-peekaboo/README.md with the file and function it sits in. Keep the
+ * declarations free of upstream types: this header is read before sysconfig.h.
+ */
+#ifndef PEEKABOO_HOOKS_H
+#define PEEKABOO_HOOKS_H
+
+#ifdef __cplusplus
+/* The frame has been drawn and shown; Denise hasn't started on the next one. (custom.cpp,
+ * vsync_display_render) */
+void peekaboo_hook_frame_end(void);
+#endif
+
+#define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)
+
+#endif /* PEEKABOO_HOOKS_H */

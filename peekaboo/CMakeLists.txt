@@ -1,0 +1,199 @@
+# peekaboo_core: WinUAE built as Peekaboo's emulator core library.
+#
+# Upstream's CMakeLists.txt (one level up) builds the Unix application. We include it, with the
+# host integrations Peekaboo provides itself switched off, and link upstream's own object
+# libraries (winuae_core, winuae_86box, winuae_86box_video) into a shared library. So upstream
+# decides which files make the core, with which feature macros and per-file settings; a file or
+# feature it adds arrives with the merge of a release tag, not with an edit here.
+#
+# What this file changes on upstream's targets, and nothing else:
+#  - winuae_core loses the od-unix files od-peekaboo replaces (the headless video backend always;
+#    on Windows also the POSIX-only ones);
+#  - on Windows, every upstream target gets the MinGW compat settings (below);
+#  - main.cpp's main() is compiled out (od-peekaboo runs real_main() on its own thread).
+#
+# Built from Peekaboo's tree (add_subdirectory) or on its own:
+#   cmake -S peekaboo -B <build> -G Ninja -DPEEKABOO_CORE_API_DIR=<peekaboo>/src/core/coreapi
+cmake_minimum_required(VERSION 3.20)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(peekaboo_core LANGUAGES C CXX)
+endif()
+
+get_filename_component(WINUAE_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+set(PEEKABOO_CORE_API_DIR "" CACHE PATH "Directory holding peekaboo_core.h (Peekaboo's src/core/coreapi)")
+if(NOT EXISTS "${PEEKABOO_CORE_API_DIR}/peekaboo_core.h")
+    message(FATAL_ERROR "peekaboo_core: set PEEKABOO_CORE_API_DIR to the directory holding "
+                        "peekaboo_core.h (Peekaboo's src/core/coreapi)")
+endif()
+
+# --- Upstream's switches ------------------------------------------------------------------------
+# Off: what Peekaboo does itself (front end, video, audio, input, capture), what pulls in a
+# library Peekaboo doesn't ship, and, for phase 0, what isn't needed to boot an A500.
+set(PEEKABOO_UPSTREAM_OFF
+    BUILD_EXECUTABLE WITH_SDL3 WITH_QT_UI WITH_INTEGRATED_QT_UI WITH_OPENGL_SHADER_PIPELINE
+    WITH_AVIOUTPUT WITH_VIDEOGRAB WITH_FFMPEG WITH_SAMPLER
+    WITH_JIT WITH_X86_DYNAREC WITH_PPC_QEMU BUILD_QEMU_UAE_PLUGIN WITH_LUA
+    BUILD_FLOPPYBRIDGE_PLUGIN BUNDLE_DRIVE_SOUNDS
+    # Phase 1 turns these back on, one at a time, each with its Windows side.
+    WITH_SLIRP WITH_SANA2 WITH_UAENET_PCAP WITH_BSDSOCKET WITH_MIDI WITH_MIDIEMU WITH_LIBMPEG2
+    WITH_NATIVE_HARDDRIVES WITH_NATIVE_CD WITH_NATIVE_SCSI WITH_UAESERIAL WITH_UAENATIVE
+    WITH_CAPS WITH_FLOPPYBRIDGE WITH_ARCHIVES WITH_CHD WITH_PRINTER_EMULATION WITH_PROWIZARD
+)
+foreach(opt IN LISTS PEEKABOO_UPSTREAM_OFF)
+    set(WINUAE_UNIX_${opt} OFF)
+endforeach()
+foreach(fetch IN ITEMS FREETYPE_FETCH LUA_FETCH QEMU_UAE_BUILDER_FETCH FLOPPYBRIDGE_FETCH
+                       DRIVE_SOUNDS_FETCH LZMA_SDK_FETCH)
+    set(WINUAE_${fetch} OFF)
+endforeach()
+set(BUILD_TESTING OFF)
+# Upstream finds its libraries (ZLIB, PNG) in its own directory; the library is linked in ours.
+set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL ON)
+
+add_subdirectory("${WINUAE_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/upstream" EXCLUDE_FROM_ALL)
+
+set(upstream_objects winuae_core)
+foreach(lib IN ITEMS winuae_86box winuae_86box_video)
+    if(TARGET ${lib})
+        list(APPEND upstream_objects ${lib})
+    endif()
+endforeach()
+
+# --- Files od-peekaboo replaces -----------------------------------------------------------------
+# Front-end concerns a library inside the host's process must not have, on every platform.
+set(PEEKABOO_REPLACED
+    od-unix/video_null.cpp      # od-peekaboo/video.cpp: frames go to get_frame()
+    od-unix/sound.cpp           # od-peekaboo/sound.cpp: samples go to read_audio(), kept in turbo
+    od-unix/logging.cpp         # od-peekaboo/logging.cpp: the log goes to PkcHost::log, no console
+    od-unix/support.cpp         # od-peekaboo/support.cpp: no signal handlers, quit comes from the host
+)
+if(WIN32)
+    # POSIX-only od-unix files; od-peekaboo/win32 has their Windows versions.
+    list(APPEND PEEKABOO_REPLACED
+        od-unix/serial.cpp          # od-peekaboo/win32/serial.cpp (termios, POSIX sockets)
+        od-unix/serial_helpers.cpp
+        od-unix/path_expand.cpp     # od-peekaboo/win32/path_expand.cpp (drive letters, UNC)
+    )
+endif()
+
+get_target_property(core_sources winuae_core SOURCES)
+set(kept_sources)
+foreach(src IN LISTS core_sources)
+    set(path "${src}")
+    if(path MATCHES "^\\$<\\$<BOOL:[^>]*>:(.*)>$")
+        set(path "${CMAKE_MATCH_1}")
+    endif()
+    if(path IN_LIST PEEKABOO_REPLACED)
+        continue()
+    endif()
+    list(APPEND kept_sources "${src}")
+endforeach()
+set_property(TARGET winuae_core PROPERTY SOURCES ${kept_sources})
+
+# --- Settings on upstream's targets -------------------------------------------------------------
+foreach(lib IN LISTS upstream_objects)
+    set_property(TARGET ${lib} PROPERTY POSITION_INDEPENDENT_CODE ON)
+    set_property(TARGET ${lib} PROPERTY C_VISIBILITY_PRESET hidden)
+    set_property(TARGET ${lib} PROPERTY CXX_VISIBILITY_PRESET hidden)
+endforeach()
+target_compile_definitions(winuae_core PRIVATE
+    NO_MAIN_IN_MAIN_C=1   # main.cpp's main(); od-peekaboo starts real_main() on its own thread
+    PEEKABOO_CORE=1
+)
+# Each hook in an upstream file is one PEEKABOO_HOOK(...) line; the header comes in by itself.
+target_compile_options(winuae_core PRIVATE
+    "SHELL:-include \"${WINUAE_ROOT}/od-peekaboo/peekaboo_hooks.h\"")
+
+# MinGW. Upstream's portable path is written for macOS and Linux; these let it build for Windows
+# with as few changes to upstream files as possible (each one is listed in od-peekaboo/README.md).
+set(peekaboo_win32_definitions
+    _POSIX_THREAD_SAFE_FUNCTIONS=1   # localtime_r / gmtime_r in mingw-w64's <time.h>
+    WIN32_LEAN_AND_MEAN=1
+    NOMINMAX=1
+)
+if(WIN32)
+    foreach(lib IN LISTS upstream_objects)
+        # POSIX headers od-unix includes that MinGW doesn't ship, each mapped onto Windows.
+        target_include_directories(${lib} BEFORE PRIVATE "${WINUAE_ROOT}/od-peekaboo/compat/win32")
+        # MinGW predefines WIN32 as well as _WIN32. Upstream's shared headers test WIN32 to mean
+        # "the od-win32 application" (include/picasso96.h, expansion.cpp) and _WIN32 to mean "the
+        # Windows API is there" (vm.cpp, gdb_transport, slirp, floppybridge). We are the second
+        # and not the first. (compat/win32/arpa/inet.h also undefines the one minwindef.h makes.)
+        target_compile_options(${lib} PRIVATE -UWIN32)
+        target_compile_definitions(${lib} PRIVATE ${peekaboo_win32_definitions})
+        # POSIX calls MinGW lacks (pread, realpath, sysconf, timegm, ...): od-peekaboo/win32/posix.cpp.
+        target_compile_options(${lib} PRIVATE
+            "SHELL:-include \"${WINUAE_ROOT}/od-peekaboo/compat/win32/peekaboo_posix.h\"")
+    endforeach()
+endif()
+
+# --- The library --------------------------------------------------------------------------------
+set(od_peekaboo_sources
+    "${WINUAE_ROOT}/od-peekaboo/api.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/logging.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/sound.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/support.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/upstream_gaps.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/video.cpp"
+)
+if(WIN32)
+    list(APPEND od_peekaboo_sources
+        "${WINUAE_ROOT}/od-peekaboo/win32/path_expand.cpp"
+        "${WINUAE_ROOT}/od-peekaboo/win32/posix.cpp"
+        "${WINUAE_ROOT}/od-peekaboo/win32/serial.cpp"
+    )
+endif()
+
+set(object_files)
+foreach(lib IN LISTS upstream_objects)
+    list(APPEND object_files $<TARGET_OBJECTS:${lib}>)
+endforeach()
+
+add_library(peekaboo_core SHARED ${od_peekaboo_sources} ${object_files})
+set_target_properties(peekaboo_core PROPERTIES
+    OUTPUT_NAME peekaboo_core
+    PREFIX ""
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS ON
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+)
+
+# od-peekaboo is compiled with the core's own feature macros and include path.
+get_target_property(core_includes winuae_core INCLUDE_DIRECTORIES)
+target_link_libraries(peekaboo_core PRIVATE winuae_unix_core_defs)
+target_include_directories(peekaboo_core PRIVATE
+    "${WINUAE_ROOT}/od-peekaboo" "${PEEKABOO_CORE_API_DIR}" ${core_includes})
+target_compile_definitions(peekaboo_core PRIVATE PEEKABOO_CORE=1 PKC_BUILDING_CORE=1)
+if(WIN32)
+    target_include_directories(peekaboo_core BEFORE PRIVATE "${WINUAE_ROOT}/od-peekaboo/compat/win32")
+    target_compile_options(peekaboo_core PRIVATE -UWIN32)
+    target_compile_definitions(peekaboo_core PRIVATE ${peekaboo_win32_definitions})
+    target_link_libraries(peekaboo_core PRIVATE ws2_32 winmm)
+endif()
+
+# Libraries upstream links its executable with, for the features left on.
+get_directory_property(upstream_libraries DIRECTORY "${WINUAE_ROOT}"
+    DEFINITION WINUAE_UNIX_EXTRA_LIBRARIES)
+find_package(Threads REQUIRED)
+target_link_libraries(peekaboo_core PRIVATE ZLIB::ZLIB Threads::Threads ${upstream_libraries})
+if(WIN32)
+    # One DLL with no MinGW runtime DLLs beside it.
+    target_link_options(peekaboo_core PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# --- pkc_run: drives the library through PkcApi (phase 0's measuring stick) ---------------------
+option(PEEKABOO_CORE_BUILD_DRIVER "Build pkc_run" ON)
+if(PEEKABOO_CORE_BUILD_DRIVER)
+    add_executable(pkc_run "${CMAKE_CURRENT_LIST_DIR}/tools/pkc_run.cpp")
+    set_target_properties(pkc_run PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(pkc_run PRIVATE "${PEEKABOO_CORE_API_DIR}")
+    target_link_libraries(pkc_run PRIVATE ${CMAKE_DL_LIBS})
+    if(WIN32)
+        target_link_options(pkc_run PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
+    add_dependencies(pkc_run peekaboo_core)
+endif()
