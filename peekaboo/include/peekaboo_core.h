@@ -55,7 +55,8 @@ enum {
 
 enum { PKC_LOG_DEBUG = 0, PKC_LOG_INFO = 1, PKC_LOG_WARN = 2, PKC_LOG_ERROR = 3 };
 
-typedef struct PkcHost {
+typedef struct PkcHost
+{
     uint32_t size;
     void* user;
     /* Log text from the core, any thread, not NUL-terminated. May be NULL. */
@@ -65,7 +66,7 @@ typedef struct PkcHost {
     uint32_t audio_rate;    /* Hz; 0 = the core's default */
 } PkcHost;
 
-/* ---- Running ---------------------------------------------------------------------------------- */
+/* ---- Running --------------------------------------------------------------------------------- */
 
 enum {
     PKC_UNTIL_FRAME_END = 1,    /* the end of the current frame */
@@ -83,7 +84,8 @@ enum {
     PKC_RUN_IGNORE_STOPS = 1u << 2,
 };
 
-typedef struct PkcRunRequest {
+typedef struct PkcRunRequest
+{
     uint32_t size;
     uint32_t until;
     uint64_t count;
@@ -100,7 +102,8 @@ enum {
     PKC_STOP_ERROR = 6,
 };
 
-typedef struct PkcStop {
+typedef struct PkcStop
+{
     uint32_t size;
     uint32_t reason;
     uint32_t condition;
@@ -113,7 +116,7 @@ typedef struct PkcStop {
 
 enum { PKC_RESET_HARD = 1, PKC_RESET_SOFT = 2, PKC_RESET_KEYBOARD = 3 };
 
-/* ---- Output ----------------------------------------------------------------------------------- */
+/* ---- Output ---------------------------------------------------------------------------------- */
 
 enum { PKC_PIXEL_XRGB8888 = 1 }; /* uint32_t 0x00RRGGBB per pixel (the high byte is undefined) */
 
@@ -124,7 +127,8 @@ enum {
     PKC_FRAME_NTSC = 1u << 3,
 };
 
-typedef struct PkcFrame {
+typedef struct PkcFrame
+{
     uint32_t size;
     const void* pixels;
     uint32_t width, height;
@@ -135,7 +139,7 @@ typedef struct PkcFrame {
     float refresh_hz;
 } PkcFrame;
 
-/* ---- Input ------------------------------------------------------------------------------------ */
+/* ---- Input ----------------------------------------------------------------------------------- */
 
 enum {
     PKC_INPUT_KEY = 1,      /* code = Amiga raw keycode, value = 1 down / 0 up */
@@ -153,7 +157,8 @@ enum {
     PKC_JOY_FIRE3 = 1u << 6,
 };
 
-typedef struct PkcInput {
+typedef struct PkcInput
+{
     uint32_t size;
     uint32_t kind;
     uint32_t port;
@@ -163,9 +168,10 @@ typedef struct PkcInput {
     uint32_t buttons;
 } PkcInput;
 
-/* ---- The table -------------------------------------------------------------------------------- */
+/* ---- The table ------------------------------------------------------------------------------- */
 
-typedef struct PkcApi {
+typedef struct PkcApi
+{
     uint32_t size;
     uint32_t abi_major;
     uint32_t abi_minor;
