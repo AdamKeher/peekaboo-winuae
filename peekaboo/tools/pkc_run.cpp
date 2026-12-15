@@ -9,7 +9,8 @@
  *
  * Options:
  *   --core <lib>        the core library (required)
- *   --kick <rom>        Kickstart ROM for the built-in A500 configuration
+ *   --kick <rom>        Kickstart ROM for the built-in A500 configuration (without it, the
+ *                       core's built-in AROS ROM: what CI runs, having no Kickstart)
  *   --config <file>     a .uae configuration instead of the built-in one
  *   --df0 <adf>         a disk in DF0: (built-in configuration)
  *   --frames <n>        frames to run (default 300)
@@ -55,7 +56,7 @@ struct Options {
 [[noreturn]] void usage(const char* why)
 {
     fprintf(stderr, "pkc_run: %s\n", why);
-    fprintf(stderr, "usage: pkc_run --core <lib> (--kick <rom> [--df0 <adf>] | --config <uae>)\n"
+    fprintf(stderr, "usage: pkc_run --core <lib> ([--kick <rom>] [--df0 <adf>] | --config <uae>)\n"
                     "               [--frames n] [--hash-every k] [--batch] [--png file]\n"
                     "               [--save-dir dir] [--verbose]\n");
     exit(2);
@@ -85,7 +86,8 @@ Options parse(int argc, char** argv)
         else usage(("unknown argument " + a).c_str());
     }
     if (o.core.empty()) usage("--core is required");
-    if (o.kick.empty() == o.config.empty()) usage("give one of --kick and --config");
+    if (!o.config.empty() && (!o.kick.empty() || !o.df0.empty()))
+        usage("--config can't go with --kick or --df0");
     if (o.frames == 0) usage("--frames must be at least 1");
     return o;
 }
@@ -239,9 +241,14 @@ void host_log(void*, uint32_t, const char* text, size_t len)
 std::string builtin_config(const Options& o)
 {
     std::string c;
-    c += "config_description=pkc_run A500, Kickstart from --kick\n";
     c += "use_gui=no\n";
-    c += "kickstart_rom_file=" + absolute(o.kick) + "\n";
+    if (!o.kick.empty()) {
+        c += "config_description=pkc_run A500, Kickstart from --kick\n";
+        c += "kickstart_rom_file=" + absolute(o.kick) + "\n";
+    } else {
+        c += "config_description=pkc_run A500, the core's built-in AROS ROM\n";
+        c += "kickstart_rom_file=:AROS\n";
+    }
     c += "chipset=ocs\nchipset_compatible=A500\nntsc=false\n";
     c += "cpu_type=68000\ncpu_model=68000\ncpu_speed=real\ncpu_compatible=true\n";
     c += "cpu_cycle_exact=true\ncpu_memory_cycle_exact=true\nblitter_cycle_exact=true\n";

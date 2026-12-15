@@ -13,7 +13,7 @@
 #  - main.cpp's main() is compiled out (od-peekaboo runs real_main() on its own thread).
 #
 # Built from Peekaboo's tree (add_subdirectory) or on its own:
-#   cmake -S peekaboo -B <build> -G Ninja -DPEEKABOO_CORE_API_DIR=<peekaboo>/src/core/coreapi
+#   cmake -S peekaboo -B <build> -G Ninja [-DPEEKABOO_CORE_API_DIR=<peekaboo>/src/core/coreapi]
 cmake_minimum_required(VERSION 3.20)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -22,10 +22,13 @@ endif()
 
 get_filename_component(WINUAE_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
-set(PEEKABOO_CORE_API_DIR "" CACHE PATH "Directory holding peekaboo_core.h (Peekaboo's src/core/coreapi)")
+# The API header is Peekaboo's (src/core/coreapi). peekaboo/include holds a copy for building
+# the core on its own (CI); Peekaboo's build passes its own directory, and checks the two match.
+set(PEEKABOO_CORE_API_DIR "${CMAKE_CURRENT_LIST_DIR}/include" CACHE PATH
+    "Directory holding peekaboo_core.h (Peekaboo's src/core/coreapi)")
 if(NOT EXISTS "${PEEKABOO_CORE_API_DIR}/peekaboo_core.h")
-    message(FATAL_ERROR "peekaboo_core: set PEEKABOO_CORE_API_DIR to the directory holding "
-                        "peekaboo_core.h (Peekaboo's src/core/coreapi)")
+    message(FATAL_ERROR "peekaboo_core: no peekaboo_core.h in PEEKABOO_CORE_API_DIR "
+                        "(${PEEKABOO_CORE_API_DIR})")
 endif()
 
 # --- Upstream's switches ------------------------------------------------------------------------

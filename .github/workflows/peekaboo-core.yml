@@ -1,0 +1,73 @@
+# Peekaboo's core (peekaboo/, od-peekaboo/): builds the library and pkc_run on macOS and Linux,
+# checks it exports one symbol, and boots the built-in AROS ROM twice: the two runs must give
+# the same picture every frame and the same audio. Started by hand (Actions tab, or
+# `gh workflow run peekaboo-core.yml -r peekaboo`).
+name: Peekaboo core
+
+on:
+  workflow_dispatch:
+
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            lib: peekaboo_core.dylib
+          - os: ubuntu-24.04
+            lib: peekaboo_core.so
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja libpng
+
+      - name: Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build zlib1g-dev libpng-dev
+
+      - name: Configure
+        run: |
+          extra=""
+          # Homebrew's libpng is built for the runner's macOS; upstream drops libpng when it is
+          # newer than the deployment target, and specialmonitors.cpp needs png.h.
+          if [ "$RUNNER_OS" = macOS ]; then
+            extra="-DCMAKE_OSX_DEPLOYMENT_TARGET=$(sw_vers -productVersion | cut -d. -f1).0"
+          fi
+          cmake -S peekaboo -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $extra
+
+      - name: Build
+        run: cmake --build build --target peekaboo_core pkc_run
+
+      - name: One export
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            nm -gU build/${{ matrix.lib }} | tee exports.txt
+          else
+            readelf -W --dyn-syms build/${{ matrix.lib }} | awk '$5 == "GLOBAL" && $7 != "UND" { print $8 }' | tee exports.txt
+          fi
+          test "$(wc -l < exports.txt)" -eq 1
+
+      - name: Determinism (AROS, two cold boots)
+        run: |
+          for i in 1 2; do
+            build/pkc_run --core build/${{ matrix.lib }} --frames 600 --hash-every 1 --save-dir "$PWD/save$i" > aros$i.txt
+          done
+          diff <(grep -E '^(frame|audio)' aros1.txt) <(grep -E '^(frame|audio)' aros2.txt)
+          tail -6 aros1.txt
+
+      - name: Speed
+        run: |
+          build/pkc_run --core build/${{ matrix.lib }} --frames 1000 --hash-every 0 --save-dir "$PWD/save3" | tail -4
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pkc-${{ matrix.os }}
+          path: |
+            aros1.txt
+            save1/pkc_run.log
