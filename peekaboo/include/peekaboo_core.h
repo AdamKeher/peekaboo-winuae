@@ -39,7 +39,7 @@ extern "C" {
 #endif
 
 #define PKC_ABI_MAJOR 0
-#define PKC_ABI_MINOR 6
+#define PKC_ABI_MINOR 7
 
 #if defined(PKC_BUILDING_CORE)
 #if defined(_WIN32)
@@ -255,6 +255,13 @@ typedef struct PkcFrame
     uint32_t flags;  /* PKC_FRAME_* */
     uint64_t frame;  /* PkcStop::frame of the run that drew it */
     float refresh_hz;
+    /* ABI 0.7: the display window, where the picture sits on the beam. Pixel (0, 0) is
+     * horizontal position window_x of line window_y, window_x in super-hires pixels (four a lores
+     * pixel, eight a colour clock); a pixel is pixel_shres super-hires pixels wide (1 super-hires,
+     * 2 hires, 4 lores) and a line is line_rows rows tall (2 line-doubled). pixel_shres 0: the
+     * core doesn't say here (PKC_SNAP_DISPLAY_GEOMETRY may). */
+    int32_t window_x, window_y;
+    uint32_t pixel_shres, line_rows;
 } PkcFrame;
 
 /* The machine's timing and picture bounds; changes only with configure(). */
