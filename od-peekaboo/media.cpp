@@ -30,6 +30,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -39,6 +40,7 @@ bool peekaboo_disk_write_protected(int num);
 void peekaboo_disk_force_write_protect(int num, bool wp);
 int peekaboo_disk_busy(int num);
 int peekaboo_disk_cylinder(int num);
+bool peekaboo_disk_forced_write_protect(int num);
 
 namespace {
 
@@ -203,6 +205,7 @@ PkcStatus pkl_media_insert(int n, const char* path, uint32_t flags)
     if (p.empty()) {
         return pkl_fail(PKC_E_ARGUMENT, "media_insert: no path");
     }
+    pkl_media_want_protection(n, wp ? 1 : 0);
     if (p == currprefs.floppyslots[n].df) {
         // The same image (the host mounts the document it booted): only the protection.
         peekaboo_disk_force_write_protect(n, wp);
@@ -240,6 +243,30 @@ PkcStatus pkl_media_set_flags(int n, uint32_t flags)
     if (!fitted(n)) {
         return pkl_fail(PKC_E_STATE, "media_set_flags: the drive isn't fitted");
     }
-    peekaboo_disk_force_write_protect(n, (flags & PKC_MEDIA_WRITE_PROTECT) != 0);
+    const bool wp = (flags & PKC_MEDIA_WRITE_PROTECT) != 0;
+    pkl_media_want_protection(n, wp ? 1 : 0);
+    peekaboo_disk_force_write_protect(n, wp);
     return PKC_OK;
+}
+
+// The protection the host asked for, drive by drive (-1: none asked, the disk's own). WinUAE's
+// reset puts every disk back unprotected (disk.cpp, reset_drive), the power-on reset included,
+// so a floppy<n>wp= line alone is gone before the first frame ends: the frame-end hook holds it.
+std::atomic<int> g_wp_wanted[4] = {-1, -1, -1, -1};
+
+void pkl_media_want_protection(int n, int wanted)
+{
+    if (n >= 0 && n < 4) {
+        g_wp_wanted[n].store(wanted);
+    }
+}
+
+void pkl_media_hold_protection(void)
+{
+    for (int n = 0; n < 4; n++) {
+        const int wanted = g_wp_wanted[n].load();
+        if (wanted >= 0 && peekaboo_disk_forced_write_protect(n) != (wanted != 0)) {
+            peekaboo_disk_force_write_protect(n, wanted != 0);
+        }
+    }
 }

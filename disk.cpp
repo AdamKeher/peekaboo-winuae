@@ -6468,4 +6468,8 @@ int peekaboo_disk_cylinder(int num)
 {
 	return num >= 0 && num < MAX_FLOPPY_DRIVES ? floppy[num].cyl : 0;
 }
+bool peekaboo_disk_forced_write_protect(int num)
+{
+	return num >= 0 && num < MAX_FLOPPY_DRIVES && floppy[num].forcedwrprot;
+}
 #endif

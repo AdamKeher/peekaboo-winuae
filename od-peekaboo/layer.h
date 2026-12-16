@@ -49,5 +49,9 @@ PkcStatus pkl_media_insert(int drive, const char* path, uint32_t flags);
 PkcStatus pkl_media_eject(int drive);
 PkcStatus pkl_media_get(int drive, PkcMediaInfo* info);
 PkcStatus pkl_media_set_flags(int drive, uint32_t flags);
+/* The protection asked for (-1 none, 0 off, 1 on), held at each frame end: WinUAE's resets put
+ * every disk back unprotected. Any thread; the hold runs on the emulator thread. */
+void pkl_media_want_protection(int drive, int wanted);
+void pkl_media_hold_protection(void);
 
 #endif /* OD_PEEKABOO_LAYER_H */

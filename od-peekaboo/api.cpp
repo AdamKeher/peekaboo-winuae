@@ -108,7 +108,6 @@ std::string g_config_path;
 std::string g_ini_path;
 std::vector<std::string> g_args;
 bool g_unknown_logged = false;  // emulator thread
-bool g_first_park_done = false; // emulator thread
 
 // The configuration, kept in parts so that a floppy inserted or ejected before the first run (no
 // machine yet: WinUAE reads the file when the emulator thread starts) rewrites its lines.
@@ -319,16 +318,6 @@ void park(uint32_t reason)
             if (sl->unknown && sl->option) {
                 pkl_logf(PKC_LOG_WARN, "peekaboo_core: WinUAE doesn't take '%s' (ignored)\n",
                          sl->option);
-            }
-        }
-    }
-    // The protection media_* asked for before the first run: WinUAE's reset puts each disk back
-    // in unprotected (disk.cpp, reset_drive), so it is forced again at the first stop.
-    if (!g_first_park_done) {
-        g_first_park_done = true;
-        for (int n = 0; n < 4; n++) {
-            if (g_floppy[n].set && g_floppy[n].wp) {
-                pkl_media_set_flags(n, PKC_MEDIA_WRITE_PROTECT);
             }
         }
     }
@@ -617,6 +606,7 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
         g_floppy[n] = FloppyLine{};
         g_host_floppy[n].clear();
         g_drive_fitted[n] = n == 0 ? 1 : -1;
+        pkl_media_want_protection(n, -1);
     }
     if (PkcStatus s = translate_config(uae_text, host_text, drive_text); s != PKC_OK) {
         return s;
@@ -946,6 +936,7 @@ PkcStatus api_media_insert(PkcCore* core, uint32_t slot, const PkcMediaRequest* 
         }
         f.set = true;
         f.wp = (request->flags & PKC_MEDIA_WRITE_PROTECT) != 0;
+        pkl_media_want_protection(n, f.wp ? 1 : 0);
         return write_config();
     }
     default:
@@ -1020,6 +1011,7 @@ PkcStatus api_media_set_flags(PkcCore* core, uint32_t slot, uint32_t flags)
             f.path = g_host_floppy[n];
         }
         f.wp = (flags & PKC_MEDIA_WRITE_PROTECT) != 0;
+        pkl_media_want_protection(n, f.wp ? 1 : 0);
         return write_config();
     }
     default:
@@ -1256,6 +1248,7 @@ bool pkl_quit_requested(void)
 void peekaboo_hook_frame_end(void)
 {
     g_frames++;
+    pkl_media_hold_protection();
     // Warp mode draws one frame in ten when the machine isn't cycle-exact (warpmode() in
     // inputdevice.cpp). The host needs every frame: the core is in warp only so that WinUAE
     // doesn't wait for real time.
