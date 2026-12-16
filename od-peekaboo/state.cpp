@@ -17,7 +17,9 @@
 #include "sysdeps.h"
 
 #include "options.h"
+#include "memory.h"
 #include "zfile.h"
+#include "newcpu.h"
 
 #include "layer.h"
 
@@ -87,7 +89,15 @@ bool pkl_state_capture(std::vector<uint8_t>& out, std::string& error)
     // The last save's length and a little: a save each frame (the frame-start capture) writes
     // into a buffer of the right size instead of growing one from 1000 bytes.
     static size_t s_hint = 1u << 20;
+    // F28: a save comes inside a bus cycle (the frame-start capture, and a state_save while the
+    // machine is parked in the frame-end hook), where the CPU may be part-way through an
+    // exception: Exception_ce000 takes the SR (MakeSR), sets S, and pushes regs.sr a few cycles
+    // later. save_cpu's own MakeSR() rewrote regs.sr with S set by then, so the task returned
+    // from the interrupt in supervisor mode on the wrong stack (Workbench 1.3: Guru 00000003).
+    // The state takes the SR as MakeSR gives it; the running CPU keeps its own.
+    const uae_u16 sr = regs.sr;
     struct zfile* f = peekaboo_savestate_save(s_hint);
+    regs.sr = sr;
     if (!f) {
         error = "WinUAE's save failed";
         return false;
