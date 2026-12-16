@@ -21,6 +21,17 @@ void peekaboo_hook_frame_end(void);
 void peekaboo_hook_frame_start(void);
 /* A savestate has been restored and the CPU hasn't started on it. (newcpu.cpp, m68k_go) */
 void peekaboo_hook_state_restored(void);
+/* A returning hook, the one shape besides calls and scopes: on one line inside
+ * #ifdef PEEKABOO_CORE,
+ *
+ *     if (PEEKABOO_HOOK(lean_save)) return <value>;
+ *
+ * True while od-peekaboo takes a state to memory (od-peekaboo/state.cpp), so the savers whose
+ * output no restore reads skip their work (F25): getadfcrc (disk.cpp: re-reads and CRCs the
+ * image; restore_disk discards the CRC), save_rom (memory.cpp: compares and CRCs the ROM; one
+ * machine per image, so it is always the configuration's ROM) and the CONF and LOG chunks after
+ * the END marker (savestate.cpp, save_state_internal). */
+bool peekaboo_hook_lean_save(void);
 #endif
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)

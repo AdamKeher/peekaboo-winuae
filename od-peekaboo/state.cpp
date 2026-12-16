@@ -22,6 +22,7 @@
 #include "newcpu.h"
 
 #include "layer.h"
+#include "peekaboo_hooks.h"
 
 #include <cstdio>
 #include <cstring>
@@ -31,6 +32,14 @@
 // savestate.cpp's Peekaboo block: a state in a memory zfile of `hint` bytes the caller closes,
 // its length the write position; NULL on failure.
 struct zfile* peekaboo_savestate_save(size_t hint);
+
+// F25: true while a state goes to memory, so the savers no restore reads skip their work (the
+// returning hook, peekaboo_hooks.h).
+static bool s_leanSave = false;
+bool peekaboo_hook_lean_save(void)
+{
+    return s_leanSave;
+}
 
 namespace {
 
@@ -96,7 +105,9 @@ bool pkl_state_capture(std::vector<uint8_t>& out, std::string& error)
     // from the interrupt in supervisor mode on the wrong stack (Workbench 1.3: Guru 00000003).
     // The state takes the SR as MakeSR gives it; the running CPU keeps its own.
     const uae_u16 sr = regs.sr;
+    s_leanSave = true;
     struct zfile* f = peekaboo_savestate_save(s_hint);
+    s_leanSave = false;
     regs.sr = sr;
     if (!f) {
         error = "WinUAE's save failed";

@@ -72,16 +72,23 @@ feature that defines them switched off (`avioutput_requested`, `log_a2065`).
 | `custom.cpp` | `PEEKABOO_HOOK(frame_end)` at the end of `vsync_handler_render()`, and `PEEKABOO_HOOK(frame_start)` in `vsync_do()` before `savestate_check()` (line 0, where WinUAE takes its own savestates), each inside `#ifdef PEEKABOO_CORE` |
 | `newcpu.cpp` | `PEEKABOO_HOOK(state_restored)` in `m68k_go()` after `savestate_restore_final()`, before the CPU runs, inside `#ifdef PEEKABOO_CORE` |
 | `inputdevice.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_inputdevice_set_cd32_pad(port, on)` (WinUAE's `cd32_pad_enabled`, which its first CD32 button event turns on and only a rescan of its mappings turns off) |
-| `savestate.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_savestate_save(hint)`, `save_state()`'s save to a memory zfile (uncompressed, no dialogs) |
+| `savestate.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_savestate_save(hint)`, `save_state()`'s save to a memory zfile (uncompressed, no dialogs); and `if (PEEKABOO_HOOK(lean_save)) return 1;` in `save_state_internal()` after the first END marker (F25: no CONF or LOG chunk in a save to memory) |
+| `memory.cpp` | `if (PEEKABOO_HOOK(lean_save)) return NULL;` at the top of `save_rom()`, inside `#ifdef PEEKABOO_CORE` (F25: no ROM chunk in a save to memory) |
 | `zfile.cpp` | `PEEKABOO_HOOK_SCOPE(zfile_list)` at the top of `zfile_create()` and `zfile_fclose()`, inside `#ifdef PEEKABOO_CORE`: a recursive lock (`od-peekaboo/services.cpp`) on zfile's list of open files, which upstream changes unlocked; the services open archives on the host's threads while the emulator thread opens its own (savestates, disk images) |
 | `od-unix/sysconfig.h` | Win64 (LLP64) sizes; the Windows type and call names od-unix defines for itself are left to the real Windows headers under `_WIN32`; `_istalnum` |
 | `od-generic/fsdb_posix.cpp` | `raw_time()`: no `tm_gmtoff` or `st_mtim` under `_WIN32` |
 | `od-unix/filesys_host.cpp` | `unix_local_offset()` and `my_stat()`: the same |
-| `disk.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_disk_write_protected`, `peekaboo_disk_force_write_protect` (the drive's forced protection and the slot's, never the host file's mode, which `disk_setwriteprotect` would change), `peekaboo_disk_busy` (an insert or eject still in its delay), `peekaboo_disk_cylinder`, `peekaboo_disk_forced_write_protect` |
+| `disk.cpp` | `if (PEEKABOO_HOOK(lean_save)) return 0;` at the top of `getadfcrc()`, inside `#ifdef PEEKABOO_CORE` (F25: no image re-read and CRC in a save to memory); an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_disk_write_protected`, `peekaboo_disk_force_write_protect` (the drive's forced protection and the slot's, never the host file's mode, which `disk_setwriteprotect` would change), `peekaboo_disk_busy` (an insert or eject still in its delay), `peekaboo_disk_cylinder`, `peekaboo_disk_forced_write_protect` |
 | `.github/workflows/peekaboo-core.yml` | a new file beside upstream's workflows: builds the library and `pkc_run` on macOS and Linux, checks the one export, and boots the built-in AROS ROM twice (the same picture every frame, the same audio). Started by hand (`workflow_dispatch`); upstream's `build-winuae-binary.yml` is unchanged |
 
 Hooks are declared in `od-peekaboo/peekaboo_hooks.h`, which is force-included into upstream's
 targets, so a hook is one line in an upstream file and needs no `#include`.
+
+Three hook shapes are allowed in an upstream file, each on one line inside `#ifdef PEEKABOO_CORE`:
+a call (`PEEKABOO_HOOK(name);`), a scope (`PEEKABOO_HOOK_SCOPE(name);`), and, since the night run
+of 16-17 Dec (Q4), a return on a flag the layer keeps: `if (PEEKABOO_HOOK(name)) return <value>;`.
+Anything more is an accessor block at the end of the file. The one returning hook is
+`lean_save` (`od-peekaboo/state.cpp`, F25).
 
 ## Behaviour the core imposes on the configuration
 

@@ -4056,6 +4056,9 @@ uae_u8 *restore_rom(uae_u8 *src)
 
 uae_u8 *save_rom(int first, size_t *len, uae_u8 *dstptr)
 {
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(lean_save)) return NULL;
+#endif
 	static int count;
 	uae_u8 *dst, *dstbak;
 	uae_u8 *mem_real_start;

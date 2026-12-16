@@ -1275,6 +1275,9 @@ static int save_state_internal (struct zfile *f, const TCHAR *description, int c
 	/* add fake END tag, makes it easy to strip CONF and LOG hunks */
 	/* move this if you want to use CONF or LOG hunks when restoring state */
 	zfile_fwrite (endhunk, 1, 8, f);
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(lean_save)) return 1;
+#endif
 
 	dst = save_configuration (&len, false);
 	if (dst) {

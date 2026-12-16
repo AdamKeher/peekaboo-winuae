@@ -5877,6 +5877,9 @@ void DISK_save_custom (uae_u32 *pdskpt, uae_u16 *pdsklength, uae_u16 *pdsksync, 
 
 static uae_u32 getadfcrc (drive *drv)
 {
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(lean_save)) return 0;
+#endif
 	uae_u8 *b;
 	uae_u32 crc32;
 	int size;

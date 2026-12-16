@@ -1591,6 +1591,41 @@ PkcStatus api_state_load(PkcCore* core, const void* buffer, size_t size)
         return fail(PKC_E_INTERNAL, "state_load: WinUAE didn't restore the state (the machine "
                                     "has been reset)");
     }
+    if (start_hpos >= 0) {
+        // F31: a frame-start capture is line 0 of the field after frame N, a few lines before the
+        // stop that ended frame N (the frame end comes at the vertical sync). The host takes a
+        // state as PuAE's is, the machine after frame N: run on to that stop, so that the next
+        // run draws frame N + 1 whole. Its sound was handed over before the capture's stop, so
+        // it goes, and frame N's picture can't be drawn again (WinUAE's drawing buffers aren't in
+        // a state), so the one shown before the load stays.
+        const std::vector<uint8_t> pixels = g_pixels;
+        const PkcFrame frame = g_frame;
+        const PkcDisplayGeometry geometry = g_geometry;
+        PkcRunRequest request{};
+        request.size = sizeof(request);
+        request.until = PKC_UNTIL_FRAME_END;
+        PkcStop stop{};
+        stop.size = sizeof(stop);
+        const PkcStatus ran = api_run(core, &request, &stop);
+        {
+            std::lock_guard<std::mutex> lock(g_audio_mutex);
+            g_audio.clear();
+        }
+        g_pixels = pixels;
+        g_frame = frame;
+        g_geometry = geometry;
+        if (ran != PKC_OK) {
+            return ran;
+        }
+    }
+    // F31: the frame-start capture needs WinUAE's CPU tracer on at a frame start, and the
+    // restore's replay of the CPU's instruction turned it off. Left to the frame-start hook, it
+    // would come on at the next frame start and capture at the one after, so the frame after a
+    // load would have no capture (the host falls back to a save at the stop, which lands on a
+    // short run). On again here, at an instruction boundary, once the replay is done.
+    if (g_capture_armed.load() && can_cpu_tracer() && !is_cpu_tracer()) {
+        g_capture_traced = set_cpu_tracer(true) || g_capture_traced;
+    }
     return PKC_OK;
 }
 
