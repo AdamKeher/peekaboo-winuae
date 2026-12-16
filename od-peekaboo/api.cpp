@@ -35,15 +35,20 @@
 #include "fsdb.h"
 #include "registry.h"
 #include "video.h"
-
+#include "winuae_version.h"
 
 #include "peekaboo_core.h"
 
 #include "layer.h"
+#include "peekaboo_version.h"
+
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -55,8 +60,13 @@
 #ifndef PEEKABOO_CORE_VERSION
 #define PEEKABOO_CORE_VERSION "2.0.0-dev"
 #endif
-#ifndef PEEKABOO_WINUAE_VERSION
-#define PEEKABOO_WINUAE_VERSION "unknown"
+// The version string: ours, then the WinUAE release, then the fork's commit from git when the
+// core was built (peekaboo_version.h, made by peekaboo/version.cmake), "-dirty" if the tree was.
+#define PKC_STR2(x) #x
+#define PKC_STR(x) PKC_STR2(x)
+#define PEEKABOO_WINUAE_VERSION PKC_STR(UAEMAJOR) "." PKC_STR(UAEMINOR) "." PKC_STR(UAESUBREV)
+#ifndef PEEKABOO_CORE_GIT
+#define PEEKABOO_CORE_GIT "unknown"
 #endif
 
 // The one machine's handle.
@@ -95,7 +105,9 @@ std::atomic<bool> g_quit{false};
 std::atomic<bool> g_stop_requested{false};
 
 std::string g_config_path;
+std::string g_ini_path;
 std::vector<std::string> g_args;
+bool g_unknown_logged = false;  // emulator thread
 
 // The run in progress. Written by the host before it hands the machine over, read by the
 // emulator thread while it owns the machine.
@@ -163,6 +175,19 @@ void park(uint32_t reason)
     g_stop.pc = m68k_getpc();
     g_stop.cycle = uint64_t(get_cycles() / CYCLE_UNIT);
     g_stop.icount = 0;
+
+    // F21: a plain .uae line WinUAE didn't take is logged once, by name (WinUAE's own key set
+    // changes between releases, so it isn't refused).
+    if (!g_unknown_logged) {
+        g_unknown_logged = true;
+        for (const struct strlist* sl = currprefs.all_lines; sl; sl = sl->next) {
+            if (sl->unknown && sl->option) {
+                pkl_logf(PKC_LOG_WARN, "peekaboo_core: WinUAE doesn't take '%s' (ignored)\n",
+                         sl->option);
+            }
+        }
+    }
+    pkl_memory_map_refresh();
 
     std::unique_lock<std::mutex> lock(g_mutex);
     g_owner = Owner::Host;
@@ -273,6 +298,16 @@ void api_destroy(PkcCore* core)
             g_thread.join();
         }
     }
+    pkl_memory_map_clear();
+    // F23: this image's configuration files go with it.
+    if (!g_config_path.empty()) {
+        remove(g_config_path.c_str());
+        g_config_path.clear();
+    }
+    if (!g_ini_path.empty()) {
+        remove(g_ini_path.c_str());
+        g_ini_path.clear();
+    }
     g_configured = false;
     g_created = false;
 }
@@ -290,9 +325,86 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.until_mask = (1u << PKC_UNTIL_FRAME_END) | (1u << PKC_UNTIL_FRAMES) |
                      (1u << PKC_UNTIL_STOP_ONLY);
     out.input_mask = 1u << PKC_INPUT_KEY;
+    out.space_mask = 1u << PKC_SPACE_CPU;
+    out.snapshot_mask = uint64_t(1) << PKC_SNAP_MEMORY_MAP;
     const size_t n = std::min<size_t>(caps->size ? caps->size : sizeof(PkcCaps), sizeof(PkcCaps));
     memcpy(caps, &out, n);
     caps->size = uint32_t(n);
+    return PKC_OK;
+}
+
+// F21: the host's text, line by line. Plain .uae lines go to WinUAE as they are (each one it
+// doesn't take is logged once, at the first stop). `peekaboo.*` lines are this interface's own:
+// the ones the core knows become .uae lines (`drive_text`, after the host's), and any other is
+// refused with PKC_E_CONFIG naming it.
+PkcStatus translate_config(const char* uae_text, std::string& host_text, std::string& drive_text)
+{
+    int enabled[4] = {-1, -1, -1, -1};
+    int type[4] = {-1, -1, -1, -1};
+    int line_no = 0;
+    const char* p = uae_text;
+    while (*p) {
+        const char* end = strchr(p, '\n');
+        std::string line = end ? std::string(p, size_t(end - p)) : std::string(p);
+        p = end ? end + 1 : p + line.size();
+        line_no++;
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        size_t k = 0;
+        while (k < line.size() && isspace((unsigned char)line[k])) {
+            k++;
+        }
+        if (line.compare(k, 9, "peekaboo.") != 0) {
+            host_text += line;
+            host_text += '\n';
+            continue;
+        }
+        const size_t eq = line.find('=', k);
+        std::string key = line.substr(k, eq == std::string::npos ? std::string::npos : eq - k);
+        while (!key.empty() && isspace((unsigned char)key.back())) {
+            key.pop_back();
+        }
+        const std::string value = eq == std::string::npos ? std::string() : line.substr(eq + 1);
+        int n = -1;
+        char field[32] = {};
+        if (sscanf(key.c_str(), "peekaboo.drive.%d.%31s", &n, field) == 2 && n >= 0 && n < 4) {
+            const std::string f = field;
+            if (f == "enabled" && (value == "0" || value == "1")) {
+                enabled[n] = value == "1";
+                continue;
+            }
+            if (f == "type") {
+                char* tail = nullptr;
+                const long t = strtol(value.c_str(), &tail, 10);
+                if (tail && *tail == 0 && t >= -1 && t <= 2) {
+                    type[n] = int(t);
+                    continue;
+                }
+            }
+        }
+        return fail(PKC_E_CONFIG, "configure: line " + std::to_string(line_no) + " '" + line +
+                                      "': not a key this core takes");
+    }
+    // A drive's type, or none when it isn't fitted. The host's kFloppyType* are WinUAE's
+    // floppy<n>type numbers (0 3.5" DD, 1 3.5" HD, 2 5.25" SD).
+    int drives = 0;
+    bool any = false;
+    for (int n = 0; n < 4; n++) {
+        if (enabled[n] < 0 && type[n] < 0) {
+            continue;
+        }
+        any = true;
+        const int t = enabled[n] == 0 ? -1 : (type[n] < 0 ? 0 : type[n]);
+        drive_text += "floppy" + std::to_string(n) + "type=" + std::to_string(t) + "\n";
+        if (t >= 0) {
+            drives = n + 1;
+        }
+    }
+    if (any) {
+        drive_text = "; Peekaboo's core: the drives (peekaboo.drive.*)\n" + drive_text +
+                     "nr_floppies=" + std::to_string(drives) + "\n";
+    }
     return PKC_OK;
 }
 
@@ -314,11 +426,24 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
         return fail(PKC_E_STATE, "configure: a machine already exists; destroy the core and "
                                  "reload the library to build another");
     }
+    std::string host_text;
+    std::string drive_text;
+    if (PkcStatus s = translate_config(uae_text, host_text, drive_text); s != PKC_OK) {
+        return s;
+    }
     ensure_dir(g_save_dir);
+
+    // F23: the files are named for this loaded image (the process and the image's own address),
+    // so two images in one process, or two processes sharing a save directory, never share them.
+    // destroy() removes them.
+    char stem[64];
+    snprintf(stem, sizeof(stem), "peekaboo_core_%ld_%llx", long(getpid()),
+             (unsigned long long)uintptr_t(&g_core));
 
     // WinUAE's host settings (winuae.ini) live in the host's directory, never the user's own
     // WinUAE settings. The paths in it are where WinUAE looks for and writes files.
-    const std::string ini = join(g_save_dir, "peekaboo_core.ini");
+    const std::string ini = join(g_save_dir, (std::string(stem) + ".ini").c_str());
+    g_ini_path = ini;
     std::string ini_text = "[WinUAE]\n";
     ini_text += "ConfigurationPath=" + g_save_dir + "\n";
     ini_text += "NVRAMPath=" + g_save_dir + "\n";
@@ -342,13 +467,11 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
     // power-up delay before the CPU starts, disk timing and power-up memory. A fixed seed makes
     // a cold boot the same every time.
     text += "rndseed=1\n";
-    text += uae_text;
-    if (!text.empty() && text.back() != '\n') {
-        text += '\n';
-    }
+    text += host_text;
+    text += drive_text;
     text += "; Peekaboo's core: the host paces the machine\n";
     text += "warp=true\n";
-    g_config_path = join(g_save_dir, "peekaboo_core.uae");
+    g_config_path = join(g_save_dir, (std::string(stem) + ".uae").c_str());
     if (!write_text(g_config_path, text)) {
         return fail(PKC_E_IO, "configure: can't write " + g_config_path);
     }
@@ -521,11 +644,12 @@ PkcStatus api_push_input(PkcCore* core, const PkcInput* events, size_t count)
         return fail(PKC_E_ARGUMENT, "push_input: no events");
     }
     std::lock_guard<std::mutex> lock(g_input_mutex);
+    // F22: a kind this core doesn't take (PKC_INPUT_HOST_KEYS is PuAE's alone) is ignored, not
+    // refused, so the rest of the push still arrives.
     for (size_t i = 0; i < count; i++) {
-        if (events[i].kind != PKC_INPUT_KEY) {
-            return fail(PKC_E_UNSUPPORTED, "push_input: only keys so far");
+        if (events[i].kind == PKC_INPUT_KEY) {
+            g_input.push_back(events[i]);
         }
-        g_input.push_back(events[i]);
     }
     return PKC_OK;
 }
@@ -548,9 +672,59 @@ PkcStatus api_media_read_track(PkcCore*, uint32_t, uint32_t, void*, size_t, size
 PkcStatus api_state_size(PkcCore*, size_t*) { return unsupported("state_size"); }
 PkcStatus api_state_save(PkcCore*, void*, size_t) { return unsupported("state_save"); }
 PkcStatus api_state_load(PkcCore*, const void*, size_t) { return unsupported("state_load"); }
-PkcStatus api_read_memory(PkcCore*, uint32_t, uint32_t, void*, size_t, uint32_t) { return unsupported("read_memory"); }
-PkcStatus api_write_memory(PkcCore*, uint32_t, uint32_t, const void*, size_t, uint32_t) { return unsupported("write_memory"); }
-PkcStatus api_get_snapshot(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("get_snapshot"); }
+PkcStatus machine_stopped(PkcCore* core, const char* what)
+{
+    if (PkcStatus s = check(core, what); s != PKC_OK) {
+        return s;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_started || g_exited) {
+        return fail(PKC_E_STATE, std::string(what) + ": no machine");
+    }
+    return PKC_OK;
+}
+
+PkcStatus api_read_memory(PkcCore* core, uint32_t space, uint32_t addr, void* buf, size_t len,
+                          uint32_t flags)
+{
+    if (PkcStatus s = machine_stopped(core, "read_memory"); s != PKC_OK) {
+        return s;
+    }
+    if (!buf && len) {
+        return fail(PKC_E_ARGUMENT, "read_memory: no buffer");
+    }
+    return pkl_read_memory(space, addr, buf, len, flags);
+}
+
+PkcStatus api_write_memory(PkcCore* core, uint32_t space, uint32_t addr, const void* buf,
+                           size_t len, uint32_t flags)
+{
+    if (PkcStatus s = machine_stopped(core, "write_memory"); s != PKC_OK) {
+        return s;
+    }
+    if (!buf && len) {
+        return fail(PKC_E_ARGUMENT, "write_memory: no buffer");
+    }
+    return pkl_write_memory(space, addr, buf, len, flags);
+}
+
+PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* rec, size_t cap,
+                           size_t* needed)
+{
+    if (PkcStatus s = check(core, "get_snapshot"); s != PKC_OK) {
+        return s;
+    }
+    if (!rec && cap) {
+        return fail(PKC_E_ARGUMENT, "get_snapshot: no buffer");
+    }
+    switch (kind) {
+    case PKC_SNAP_MEMORY_MAP:
+        (void)index;
+        return pkl_memory_map(rec, cap, needed);
+    default:
+        return unsupported("get_snapshot (this kind)");
+    }
+}
 PkcStatus api_set_register(PkcCore*, uint32_t, uint32_t, uint32_t) { return unsupported("set_register"); }
 PkcStatus api_disassemble(PkcCore*, uint32_t, uint32_t, PkcDisasmLine*, uint32_t*) { return unsupported("disassemble"); }
 PkcStatus api_assemble(PkcCore*, uint32_t, const char*, uint16_t*, size_t, size_t*) { return unsupported("assemble"); }
@@ -586,7 +760,7 @@ const PkcApi g_api = {
     sizeof(PkcApi),
     PKC_ABI_MAJOR,
     PKC_ABI_MINOR,
-    PEEKABOO_CORE_VERSION "+winuae-" PEEKABOO_WINUAE_VERSION,
+    PEEKABOO_CORE_VERSION "+winuae-" PEEKABOO_WINUAE_VERSION "-" PEEKABOO_CORE_GIT,
     api_last_error,
     api_create,
     api_destroy,
@@ -655,6 +829,23 @@ void pkl_log(int level, const char* text, size_t len)
     if (g_host.log) {
         g_host.log(g_host.user, uint32_t(level), text, len);
     }
+}
+
+void pkl_logf(int level, const char* format, ...)
+{
+    char text[1024];
+    va_list ap;
+    va_start(ap, format);
+    const int n = vsnprintf(text, sizeof(text), format, ap);
+    va_end(ap);
+    if (n > 0) {
+        pkl_log(level, text, std::min(size_t(n), sizeof(text) - 1));
+    }
+}
+
+PkcStatus pkl_fail(PkcStatus status, const char* text)
+{
+    return fail(status, text ? text : "");
 }
 
 void pkl_frame_present(const struct unix_video_frame* frame)

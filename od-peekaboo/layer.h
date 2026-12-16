@@ -8,10 +8,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "peekaboo_core.h"
+
 struct unix_video_frame;
 
 /* To the host's log sink. Any thread. */
 void pkl_log(int level, const char* text, size_t len);
+/* The same, formatted, at PKC_LOG_* `level`. */
+void pkl_logf(int level, const char* format, ...);
+
+/* api.cpp: sets last_error() and returns `status`. */
+PkcStatus pkl_fail(PkcStatus status, const char* text);
 
 /* video.cpp: a frame was shown (emulator thread). The layer copies it for get_frame(). */
 void pkl_frame_present(const struct unix_video_frame* frame);
@@ -22,5 +29,14 @@ int pkl_audio_rate(void);
 
 /* support.cpp: the host has asked the machine to go away. */
 bool pkl_quit_requested(void);
+
+/* inspect.cpp: memory and the memory map. The refresh runs on the emulator thread at each stop;
+ * the rest while the host owns the machine. */
+void pkl_memory_map_refresh(void);
+void pkl_memory_map_clear(void);
+PkcStatus pkl_memory_map(void* rec, size_t cap, size_t* needed);
+PkcStatus pkl_read_memory(uint32_t space, uint32_t addr, void* buf, size_t len, uint32_t flags);
+PkcStatus pkl_write_memory(uint32_t space, uint32_t addr, const void* buf, size_t len,
+                           uint32_t flags);
 
 #endif /* OD_PEEKABOO_LAYER_H */

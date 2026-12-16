@@ -135,6 +135,7 @@ endif()
 # --- The library --------------------------------------------------------------------------------
 set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/api.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/inspect.cpp"
     "${WINUAE_ROOT}/od-peekaboo/logging.cpp"
     "${WINUAE_ROOT}/od-peekaboo/sound.cpp"
     "${WINUAE_ROOT}/od-peekaboo/support.cpp"
@@ -154,7 +155,18 @@ foreach(lib IN LISTS upstream_objects)
     list(APPEND object_files $<TARGET_OBJECTS:${lib}>)
 endforeach()
 
+# The version string's git part, rewritten at every build when it changes (version.cmake).
+set(peekaboo_version_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_custom_target(peekaboo_version
+    COMMAND "${CMAKE_COMMAND}" -DWINUAE_ROOT=${WINUAE_ROOT}
+            -DOUT=${peekaboo_version_dir}/peekaboo_version.h
+            -P "${CMAKE_CURRENT_LIST_DIR}/version.cmake"
+    BYPRODUCTS "${peekaboo_version_dir}/peekaboo_version.h"
+    COMMENT "peekaboo_core: the version's git part"
+    VERBATIM)
+
 add_library(peekaboo_core SHARED ${od_peekaboo_sources} ${object_files})
+add_dependencies(peekaboo_core peekaboo_version)
 set_target_properties(peekaboo_core PROPERTIES
     OUTPUT_NAME peekaboo_core
     PREFIX ""
@@ -169,7 +181,8 @@ set_target_properties(peekaboo_core PROPERTIES
 get_target_property(core_includes winuae_core INCLUDE_DIRECTORIES)
 target_link_libraries(peekaboo_core PRIVATE winuae_unix_core_defs)
 target_include_directories(peekaboo_core PRIVATE
-    "${WINUAE_ROOT}/od-peekaboo" "${PEEKABOO_CORE_API_DIR}" ${core_includes})
+    "${WINUAE_ROOT}/od-peekaboo" "${PEEKABOO_CORE_API_DIR}" "${peekaboo_version_dir}"
+    ${core_includes})
 target_compile_definitions(peekaboo_core PRIVATE PEEKABOO_CORE=1 PKC_BUILDING_CORE=1)
 if(WIN32)
     target_include_directories(peekaboo_core BEFORE PRIVATE "${WINUAE_ROOT}/od-peekaboo/compat/win32")

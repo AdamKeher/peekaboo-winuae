@@ -90,3 +90,32 @@ targets, so a hook is one line in an upstream file and needs no `#include`.
 
 WinUAE's host settings (`winuae.ini`) are written to the host's save directory, with every
 path in them pointing at the host's directories, never the user's own WinUAE settings.
+
+The configuration and the settings file are named for the loaded image,
+`peekaboo_core_<pid>_<address>.uae` / `.ini` (F23): two images in one process (the host's boot
+block preview loads a second copy) or two processes sharing a save directory never share them.
+`destroy()` deletes both.
+
+The host's text is read line by line (F21):
+
+- Plain `.uae` lines go to WinUAE's own parser as they are. A key it doesn't take is logged once,
+  by name, at the first stop (`PKC_LOG_WARN`), and not refused: WinUAE's key set changes between
+  releases.
+- `peekaboo.*` lines are the core API's own. `peekaboo.drive.<n>.enabled` and `.type` become
+  `floppy<n>type=` and `nr_floppies=` lines after the host's. Any other `peekaboo.*` key
+  (`peekaboo.drive.<n>.bridge` included: a live drive is `apply_config`'s) is refused with
+  `PKC_E_CONFIG`, naming the line.
+
+## The version string
+
+`2.0.0-dev+winuae-<UAEMAJOR.UAEMINOR.UAESUBREV>-<commit>`, e.g.
+`2.0.0-dev+winuae-6.1.0-8dd617c`: the fork's commit (seven hex digits, `-dirty` when a tracked
+file differs from it), written to `peekaboo_version.h` by `peekaboo/version.cmake` at every
+build (the header changes, and `api.cpp` recompiles, only when the text does).
+
+## What the layer implements
+
+| File | Calls |
+| --- | --- |
+| `api.cpp` | the table: lifecycle, configuration, run and stop, output, input |
+| `inspect.cpp` | `read_memory` / `write_memory` on the CPU's space (RAM and ROM only, through the banks' `check` and `xlateaddr`: never a side effect; custom chips, CIAs and nothing answer `PKC_E_NOT_FOUND`; writes to RAM only); `PKC_SNAP_MEMORY_MAP`, built on the emulator thread at each stop |

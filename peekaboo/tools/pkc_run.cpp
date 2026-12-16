@@ -262,17 +262,22 @@ std::string builtin_config(const Options& o)
 } // namespace
 
 
-// The calls this core doesn't implement yet must say so (PKC_E_UNSUPPORTED), never crash or
-// pretend; and a library makes one machine at a time.
+// Before configure(), each call must say why it can't answer: PKC_E_UNSUPPORTED for what this
+// core doesn't implement yet, PKC_E_STATE for what needs a machine; never crash or pretend. And a
+// library makes one machine at a time.
 static bool check_table(const PkcApi* api, PkcCore* core, const PkcHost* host)
 {
     int unsupported = 0;
+    int need_machine = 0;
     bool ok = true;
     auto expect = [&](const char* name, PkcStatus got) {
         if (got == PKC_E_UNSUPPORTED) {
             unsupported++;
+        } else if (got == PKC_E_STATE) {
+            need_machine++;
         } else {
-            fprintf(stderr, "pkc_run: %s returned %d, not PKC_E_UNSUPPORTED\n", name, int(got));
+            fprintf(stderr, "pkc_run: %s returned %d before configure, not PKC_E_UNSUPPORTED or "
+                            "PKC_E_STATE\n", name, int(got));
             ok = false;
         }
     };
@@ -315,8 +320,9 @@ static bool check_table(const PkcApi* api, PkcCore* core, const PkcHost* host)
         fprintf(stderr, "pkc_run: get_caps: %s\n", api->last_error());
         ok = false;
     }
-    printf("table  %d calls PKC_E_UNSUPPORTED, second create PKC_E_STATE, caps until 0x%x\n",
-           unsupported, unsigned(caps.until_mask));
+    printf("table  %d calls PKC_E_UNSUPPORTED, %d PKC_E_STATE, second create PKC_E_STATE, "
+           "caps until 0x%x\n",
+           unsupported, need_machine, unsigned(caps.until_mask));
     return ok;
 }
 
