@@ -137,6 +137,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/api.cpp"
     "${WINUAE_ROOT}/od-peekaboo/inspect.cpp"
     "${WINUAE_ROOT}/od-peekaboo/logging.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/media.cpp"
     "${WINUAE_ROOT}/od-peekaboo/sound.cpp"
     "${WINUAE_ROOT}/od-peekaboo/support.cpp"
     "${WINUAE_ROOT}/od-peekaboo/upstream_gaps.cpp"

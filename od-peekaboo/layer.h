@@ -39,4 +39,15 @@ PkcStatus pkl_read_memory(uint32_t space, uint32_t addr, void* buf, size_t len, 
 PkcStatus pkl_write_memory(uint32_t space, uint32_t addr, const void* buf, size_t len,
                            uint32_t flags);
 
+/* media.cpp: floppies with a machine (the host owns it), the drives' state and lamps. The
+ * refresh runs on the emulator thread at each stop. */
+void pkl_drive_refresh(void);
+void pkl_drive_clear(void);
+size_t pkl_poll_events(PkcEvent* out, size_t cap);
+PkcStatus pkl_drive_snapshot(uint32_t index, void* rec, size_t cap, size_t* needed);
+PkcStatus pkl_media_insert(int drive, const char* path, uint32_t flags);
+PkcStatus pkl_media_eject(int drive);
+PkcStatus pkl_media_get(int drive, PkcMediaInfo* info);
+PkcStatus pkl_media_set_flags(int drive, uint32_t flags);
+
 #endif /* OD_PEEKABOO_LAYER_H */

@@ -6440,3 +6440,32 @@ void disk_reserved_reset_disk_change(int num)
 		drv->dskchange = false;
 	}
 }
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo (od-peekaboo/media.cpp): the drives are static here. */
+bool peekaboo_disk_write_protected(int num)
+{
+	return num >= 0 && num < MAX_FLOPPY_DRIVES && drive_writeprotected(&floppy[num]);
+}
+void peekaboo_disk_force_write_protect(int num, bool wp)
+{
+	if (num < 0 || num >= MAX_FLOPPY_DRIVES)
+		return;
+	floppy[num].forcedwrprot = wp;
+	floppy[num].newnamewriteprotected = wp;
+	currprefs.floppyslots[num].forcedwriteprotect = changed_prefs.floppyslots[num].forcedwriteprotect = wp;
+}
+int peekaboo_disk_busy(int num)
+{
+	if (num < 0 || num >= MAX_FLOPPY_DRIVES)
+		return 0;
+	drive *drv = &floppy[num];
+	if (drv->dskeject || drv->dskchange_time > 0)
+		return drv->newname[0] ? 1 : 2;
+	return 0;
+}
+int peekaboo_disk_cylinder(int num)
+{
+	return num >= 0 && num < MAX_FLOPPY_DRIVES ? floppy[num].cyl : 0;
+}
+#endif

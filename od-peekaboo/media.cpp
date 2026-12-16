@@ -1,0 +1,245 @@
+/*
+ * media.cpp - floppies after configure, the drives' state and their lamps.
+ *
+ * media_insert / media_eject / media_get / media_set_flags on DF0-DF3 go through WinUAE's own
+ * disk code (disk_insert, disk_eject) while the host owns the machine (the emulator thread is
+ * parked at a frame end). A swap is WinUAE's: the old disk out at the next vertical blank, the
+ * new one in about two seconds later (a first insert into an empty drive: one frame), with the
+ * disk-change line as the drive gives it. Before the first run there is no machine yet: the
+ * layer edits the configuration's floppy<n>= lines instead (api.cpp).
+ *
+ * Write protection (core-api.md, Media): media_set_flags is cheap and silent - it sets the
+ * drive's forced protection and nothing else, as the PuAE adapter does; the disk change a
+ * protection change needs is the host's own re-insert (PKC_MEDIA_REINSERT). Never
+ * disk_setwriteprotect, which changes the host file's permissions.
+ *
+ * The drives' state (PKC_SNAP_DRIVE) and the lamps (PKC_EVENT_LED, _DRIVE_TRACK, _MOTOR,
+ * _WRITE) come from WinUAE's gui_data (memory puae-drive-state-gui-data), read on the emulator
+ * thread at each stop: od-unix/gui.cpp keeps it up to date with no GUI built.
+ */
+#include "sysconfig.h"
+#include "sysdeps.h"
+
+#include "options.h"
+#include "disk.h"
+#include "gui.h"
+
+#include "peekaboo_core.h"
+
+#include "layer.h"
+
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+
+// disk.cpp's accessor block (PEEKABOO_CORE).
+bool peekaboo_disk_write_protected(int num);
+void peekaboo_disk_force_write_protect(int num, bool wp);
+int peekaboo_disk_busy(int num);
+int peekaboo_disk_cylinder(int num);
+
+namespace {
+
+constexpr int kDrives = 4;
+
+std::mutex g_state_mutex;
+PkcDriveState g_drive[kDrives];  // guarded by g_state_mutex
+std::deque<PkcEvent> g_events;   // guarded by g_state_mutex
+constexpr size_t kEventLimit = 1024;
+
+// What the last stop reported, so events are edges (emulator thread).
+struct Seen
+{
+    bool valid = false;
+    int led[7] = {};
+    int track[kDrives] = {};
+    int motor[kDrives] = {};
+    bool writing[kDrives] = {};
+};
+Seen g_seen;
+
+void push_event(uint32_t kind, uint32_t index, int32_t value)
+{
+    PkcEvent ev{};
+    ev.size = sizeof(PkcEvent);
+    ev.kind = kind;
+    ev.index = index;
+    ev.value = value;
+    g_events.push_back(ev);
+    while (g_events.size() > kEventLimit) {
+        g_events.pop_front();
+    }
+}
+
+std::string generic(const char* path)
+{
+    std::string out = path ? path : "";
+    for (char& c : out) {
+        if (c == '\\') {
+            c = '/';
+        }
+    }
+    return out;
+}
+
+bool fitted(int n)
+{
+    return currprefs.floppyslots[n].dfxtype >= 0;
+}
+
+} // namespace
+
+void pkl_drive_refresh(void)
+{
+    int led[7] = {};
+    led[PKC_LED_POWER] = gui_data.powerled ? 1 : 0;
+    for (int n = 0; n < kDrives; n++) {
+        led[PKC_LED_DF0 + n] = gui_data.drives[n].drive_motor ? 1 : 0;
+    }
+    led[PKC_LED_HD] = gui_data.hd > 0 ? gui_data.hd : 0;
+    led[PKC_LED_CD] = gui_data.cd > 0 ? 1 : 0;
+
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    for (int i = 0; i < 7; i++) {
+        if (!g_seen.valid || led[i] != g_seen.led[i]) {
+            push_event(PKC_EVENT_LED, uint32_t(i), led[i]);
+            g_seen.led[i] = led[i];
+        }
+    }
+    for (int n = 0; n < kDrives; n++) {
+        PkcDriveState s{};
+        s.size = sizeof(PkcDriveState);
+        s.present = fitted(n) ? 1 : 0;
+        s.motor = gui_data.drives[n].drive_motor ? 1 : 0;
+        s.track = uint32_t(peekaboo_disk_cylinder(n));
+        s.side = uint32_t(gui_data.drive_side < 0 ? 0 : gui_data.drive_side);
+        s.writing = gui_data.drives[n].drive_writing ? 1 : 0;
+        s.disk_in = s.present && !disk_empty(n) ? 1 : 0;
+        s.write_protected = peekaboo_disk_write_protected(n) ? 1 : 0;
+        s.type = s.present ? uint32_t(currprefs.floppyslots[n].dfxtype) : 0;
+        g_drive[n] = s;
+        if (!s.present) {
+            continue;
+        }
+        const int track = int(s.track * 2 + s.side);
+        if (!g_seen.valid || track != g_seen.track[n]) {
+            push_event(PKC_EVENT_DRIVE_TRACK, uint32_t(n), track);
+            g_seen.track[n] = track;
+        }
+        if (!g_seen.valid || int(s.motor) != g_seen.motor[n]) {
+            push_event(PKC_EVENT_DRIVE_MOTOR, uint32_t(n), int32_t(s.motor));
+            g_seen.motor[n] = int(s.motor);
+        }
+        if (s.writing) {
+            push_event(PKC_EVENT_DRIVE_WRITE, uint32_t(n), track);
+        }
+        g_seen.writing[n] = s.writing != 0;
+    }
+    g_seen.valid = true;
+}
+
+void pkl_drive_clear(void)
+{
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    for (PkcDriveState& s : g_drive) {
+        s = PkcDriveState{};
+        s.size = sizeof(PkcDriveState);
+    }
+    g_events.clear();
+    g_seen = Seen{};
+}
+
+size_t pkl_poll_events(PkcEvent* out, size_t cap)
+{
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    size_t n = 0;
+    while (n < cap && !g_events.empty()) {
+        out[n++] = g_events.front();
+        g_events.pop_front();
+    }
+    return n;
+}
+
+PkcStatus pkl_drive_snapshot(uint32_t index, void* rec, size_t cap, size_t* needed)
+{
+    if (index >= uint32_t(kDrives)) {
+        return pkl_fail(PKC_E_NOT_FOUND, "get_snapshot: no such drive");
+    }
+    if (needed) {
+        *needed = sizeof(PkcDriveState);
+    }
+    if (cap < sizeof(PkcDriveState)) {
+        return pkl_fail(PKC_E_BUFFER, "get_snapshot: buffer too small");
+    }
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    PkcDriveState s = g_drive[index];
+    s.size = sizeof(PkcDriveState);
+    memcpy(rec, &s, sizeof(s));
+    return PKC_OK;
+}
+
+// ---- With a machine (the host owns it; the emulator thread is parked) ---------------------------
+
+PkcStatus pkl_media_insert(int n, const char* path, uint32_t flags)
+{
+    if (!fitted(n)) {
+        return pkl_fail(PKC_E_STATE, "media_insert: the drive isn't fitted");
+    }
+    const bool wp = (flags & PKC_MEDIA_WRITE_PROTECT) != 0;
+    if (flags & PKC_MEDIA_REINSERT) {
+        // The disk that is in goes back in: a disk change the guest sees. An empty drive stays
+        // empty.
+        const std::string current = currprefs.floppyslots[n].df;
+        if (current.empty()) {
+            return PKC_OK;
+        }
+        disk_eject(n);
+        disk_insert(n, current.c_str(), wp);
+        return PKC_OK;
+    }
+    const std::string p = generic(path);
+    if (p.empty()) {
+        return pkl_fail(PKC_E_ARGUMENT, "media_insert: no path");
+    }
+    if (p == currprefs.floppyslots[n].df) {
+        // The same image (the host mounts the document it booted): only the protection.
+        peekaboo_disk_force_write_protect(n, wp);
+        return PKC_OK;
+    }
+    disk_insert(n, p.c_str(), wp);
+    return PKC_OK;
+}
+
+PkcStatus pkl_media_eject(int n)
+{
+    if (!fitted(n)) {
+        return pkl_fail(PKC_E_STATE, "media_eject: the drive isn't fitted");
+    }
+    disk_eject(n);
+    return PKC_OK;
+}
+
+PkcStatus pkl_media_get(int n, PkcMediaInfo* info)
+{
+    info->slot_present = fitted(n) ? 1 : 0;
+    info->drive_type = info->slot_present ? uint32_t(currprefs.floppyslots[n].dfxtype) : 0;
+    snprintf(info->path, sizeof(info->path), "%s", currprefs.floppyslots[n].df);
+    info->present = info->path[0] ? 1 : 0;
+    info->busy = uint32_t(peekaboo_disk_busy(n));
+    // What the drive reports: an empty drive is protected too.
+    if (peekaboo_disk_write_protected(n)) {
+        info->flags |= PKC_MEDIA_WRITE_PROTECT;
+    }
+    return PKC_OK;
+}
+
+PkcStatus pkl_media_set_flags(int n, uint32_t flags)
+{
+    if (!fitted(n)) {
+        return pkl_fail(PKC_E_STATE, "media_set_flags: the drive isn't fitted");
+    }
+    peekaboo_disk_force_write_protect(n, (flags & PKC_MEDIA_WRITE_PROTECT) != 0);
+    return PKC_OK;
+}

@@ -108,6 +108,20 @@ std::string g_config_path;
 std::string g_ini_path;
 std::vector<std::string> g_args;
 bool g_unknown_logged = false;  // emulator thread
+bool g_first_park_done = false; // emulator thread
+
+// The configuration, kept in parts so that a floppy inserted or ejected before the first run (no
+// machine yet: WinUAE reads the file when the emulator thread starts) rewrites its lines.
+std::string g_config_head;  // defaults, the host's text, the drive lines
+struct FloppyLine
+{
+    bool set = false;  // an override of the host's floppy<n>= line
+    std::string path;  // empty: no disk
+    bool wp = false;
+};
+FloppyLine g_floppy[4];
+std::string g_host_floppy[4];  // the host's own floppy<n>= lines, for media_get before a run
+int g_drive_fitted[4] = {1, -1, -1, -1};  // 1 fitted, 0 not, -1 the host didn't say
 
 // The run in progress. Written by the host before it hands the machine over, read by the
 // emulator thread while it owns the machine.
@@ -131,17 +145,138 @@ int g_audio_rate = 44100;
 std::mutex g_input_mutex;
 std::vector<PkcInput> g_input;
 
+// Amiga ports 0 and 1 as the host holds them (PKC_INPUT_MOUSE and PKC_INPUT_JOYSTICK are state:
+// they hold until pushed again). Under g_input_mutex.
+struct PortHeld
+{
+    int32_t dx = 0, dy = 0;     // mouse motion not taken yet: replaced by each push
+    uint32_t mouse_buttons = 0; // PKC_MOUSE_*
+    uint32_t joy = 0;           // PKC_JOY_*
+};
+PortHeld g_port[2];
+bool g_input_resend = true; // send every port's state at the next run (a new machine, a reset)
+
+// What WinUAE was last told, port by port (emulator thread). Only changes are sent: a joystick
+// axis event marks the port's mouse motion as "held" in WinUAE (mouse_deltanoreset), so sending
+// an idle stick each frame would keep a mouse on the same port from settling.
+struct PortSent
+{
+    uint32_t dirs = 0;    // PKC_JOY_UP | DOWN | LEFT | RIGHT
+    uint32_t buttons = 0; // the WinUAE buttons below, as bits
+};
+PortSent g_sent[2];
+
+struct ButtonEvent
+{
+    int ev[2]; // Amiga port 0, port 1
+};
+// The WinUAE button events of a port, in the bit order of PortSent::buttons.
+const ButtonEvent kButtons[] = {
+    {{INPUTEVENT_JOY1_FIRE_BUTTON, INPUTEVENT_JOY2_FIRE_BUTTON}}, // fire, left mouse button
+    {{INPUTEVENT_JOY1_2ND_BUTTON, INPUTEVENT_JOY2_2ND_BUTTON}},   // 2nd, right mouse button
+    {{INPUTEVENT_JOY1_3RD_BUTTON, INPUTEVENT_JOY2_3RD_BUTTON}},   // 3rd, middle mouse button
+    {{INPUTEVENT_JOY1_CD32_RED, INPUTEVENT_JOY2_CD32_RED}},
+    {{INPUTEVENT_JOY1_CD32_BLUE, INPUTEVENT_JOY2_CD32_BLUE}},
+    {{INPUTEVENT_JOY1_CD32_GREEN, INPUTEVENT_JOY2_CD32_GREEN}},
+    {{INPUTEVENT_JOY1_CD32_YELLOW, INPUTEVENT_JOY2_CD32_YELLOW}},
+    {{INPUTEVENT_JOY1_CD32_PLAY, INPUTEVENT_JOY2_CD32_PLAY}},
+    {{INPUTEVENT_JOY1_CD32_RWD, INPUTEVENT_JOY2_CD32_RWD}},
+    {{INPUTEVENT_JOY1_CD32_FFW, INPUTEVENT_JOY2_CD32_FFW}},
+};
+
+// A port's PKC_JOY_* and PKC_MOUSE_* as WinUAE's buttons. The CD32 pad reads red and blue from
+// the first two buttons as well as its own (inputdevice.cpp), so both are sent.
+uint32_t port_buttons(const PortHeld& held)
+{
+    const uint32_t j = held.joy;
+    const uint32_t m = held.mouse_buttons;
+    uint32_t b = 0;
+    if ((j & PKC_JOY_FIRE1) || (m & PKC_MOUSE_LEFT)) {
+        b |= 1u << 0;
+    }
+    if ((j & PKC_JOY_FIRE2) || (m & PKC_MOUSE_RIGHT)) {
+        b |= 1u << 1;
+    }
+    if ((j & PKC_JOY_FIRE3) || (m & PKC_MOUSE_MIDDLE)) {
+        b |= 1u << 2;
+    }
+    if (j & PKC_JOY_FIRE1) {
+        b |= 1u << 3;
+    }
+    if (j & PKC_JOY_FIRE2) {
+        b |= 1u << 4;
+    }
+    if (j & PKC_JOY_FIRE3) {
+        b |= 1u << 5;
+    }
+    if (j & PKC_JOY_YELLOW) {
+        b |= 1u << 6;
+    }
+    if (j & PKC_JOY_PLAY) {
+        b |= 1u << 7;
+    }
+    if (j & PKC_JOY_REWIND) {
+        b |= 1u << 8;
+    }
+    if (j & PKC_JOY_FORWARD) {
+        b |= 1u << 9;
+    }
+    return b;
+}
+
 void apply_input(void)
 {
     std::vector<PkcInput> events;
+    PortHeld port[2];
+    bool resend;
     {
         std::lock_guard<std::mutex> lock(g_input_mutex);
         events.swap(g_input);
+        for (int p = 0; p < 2; p++) {
+            port[p] = g_port[p];
+            // The core takes all the motion it is given (the host keeps none back).
+            g_port[p].dx = g_port[p].dy = 0;
+        }
+        resend = g_input_resend;
+        g_input_resend = false;
     }
     for (const PkcInput& ev : events) {
         if (ev.kind == PKC_INPUT_KEY) {
             inputdevice_do_keyboard(int(ev.code), ev.value ? 1 : 0);
         }
+    }
+    for (int p = 0; p < 2; p++) {
+        const PortHeld& held = port[p];
+        // Mouse motion, relative (max 0: added to what WinUAE has not moved yet).
+        if (held.dx) {
+            send_input_event(p ? INPUTEVENT_MOUSE2_HORIZ : INPUTEVENT_MOUSE1_HORIZ, held.dx, 0, 0);
+        }
+        if (held.dy) {
+            send_input_event(p ? INPUTEVENT_MOUSE2_VERT : INPUTEVENT_MOUSE1_VERT, held.dy, 0, 0);
+        }
+        const uint32_t dirs = held.joy & (PKC_JOY_UP | PKC_JOY_DOWN | PKC_JOY_LEFT | PKC_JOY_RIGHT);
+        PortSent& sent = g_sent[p];
+        if (resend || dirs != sent.dirs) {
+            const int h = (dirs & PKC_JOY_LEFT) ? -1 : (dirs & PKC_JOY_RIGHT) ? 1 : 0;
+            const int v = (dirs & PKC_JOY_UP) ? -1 : (dirs & PKC_JOY_DOWN) ? 1 : 0;
+            const bool sent_h = (sent.dirs & (PKC_JOY_LEFT | PKC_JOY_RIGHT)) != 0;
+            const bool sent_v = (sent.dirs & (PKC_JOY_UP | PKC_JOY_DOWN)) != 0;
+            if (h || sent_h || (resend && dirs)) {
+                send_input_event(p ? INPUTEVENT_JOY2_HORIZ : INPUTEVENT_JOY1_HORIZ, h, 1, 0);
+            }
+            if (v || sent_v || (resend && dirs)) {
+                send_input_event(p ? INPUTEVENT_JOY2_VERT : INPUTEVENT_JOY1_VERT, v, 1, 0);
+            }
+            sent.dirs = dirs;
+        }
+        const uint32_t buttons = port_buttons(held);
+        const uint32_t changed = resend ? 0x3FFu : (buttons ^ sent.buttons);
+        for (size_t b = 0; b < sizeof kButtons / sizeof kButtons[0]; b++) {
+            if (changed & (1u << b)) {
+                send_input_event(kButtons[b].ev[p], (buttons >> b) & 1u, 1, 0);
+            }
+        }
+        sent.buttons = buttons;
     }
 }
 
@@ -187,7 +322,18 @@ void park(uint32_t reason)
             }
         }
     }
+    // The protection media_* asked for before the first run: WinUAE's reset puts each disk back
+    // in unprotected (disk.cpp, reset_drive), so it is forced again at the first stop.
+    if (!g_first_park_done) {
+        g_first_park_done = true;
+        for (int n = 0; n < 4; n++) {
+            if (g_floppy[n].set && g_floppy[n].wp) {
+                pkl_media_set_flags(n, PKC_MEDIA_WRITE_PROTECT);
+            }
+        }
+    }
     pkl_memory_map_refresh();
+    pkl_drive_refresh();
 
     std::unique_lock<std::mutex> lock(g_mutex);
     g_owner = Owner::Host;
@@ -299,6 +445,7 @@ void api_destroy(PkcCore* core)
         }
     }
     pkl_memory_map_clear();
+    pkl_drive_clear();
     // F23: this image's configuration files go with it.
     if (!g_config_path.empty()) {
         remove(g_config_path.c_str());
@@ -324,9 +471,14 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.size = sizeof(PkcCaps);
     out.until_mask = (1u << PKC_UNTIL_FRAME_END) | (1u << PKC_UNTIL_FRAMES) |
                      (1u << PKC_UNTIL_STOP_ONLY);
-    out.input_mask = 1u << PKC_INPUT_KEY;
+    out.input_mask = (1u << PKC_INPUT_KEY) | (1u << PKC_INPUT_MOUSE) | (1u << PKC_INPUT_JOYSTICK);
     out.space_mask = 1u << PKC_SPACE_CPU;
-    out.snapshot_mask = uint64_t(1) << PKC_SNAP_MEMORY_MAP;
+    out.snapshot_mask = (uint64_t(1) << PKC_SNAP_MEMORY_MAP) | (uint64_t(1) << PKC_SNAP_DRIVE);
+    // DF0-DF3; floppy write protection through media_set_flags.
+    out.media_mask = 0xFu;
+    out.flags |= PKC_CAP_MEDIA_FLAGS;
+    out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
+                     (1u << PKC_EVENT_DRIVE_MOTOR) | (1u << PKC_EVENT_DRIVE_WRITE);
     const size_t n = std::min<size_t>(caps->size ? caps->size : sizeof(PkcCaps), sizeof(PkcCaps));
     memcpy(caps, &out, n);
     caps->size = uint32_t(n);
@@ -356,6 +508,13 @@ PkcStatus translate_config(const char* uae_text, std::string& host_text, std::st
             k++;
         }
         if (line.compare(k, 9, "peekaboo.") != 0) {
+            int fn = -1;
+            char rest = 0;
+            // floppy<n>=<path>: remembered for media_get before the first run.
+            if (sscanf(line.c_str() + k, "floppy%1d%c", &fn, &rest) == 2 && rest == '=' &&
+                fn >= 0 && fn < 4) {
+                g_host_floppy[fn] = line.substr(line.find('=', k) + 1);
+            }
             host_text += line;
             host_text += '\n';
             continue;
@@ -396,6 +555,7 @@ PkcStatus translate_config(const char* uae_text, std::string& host_text, std::st
         }
         any = true;
         const int t = enabled[n] == 0 ? -1 : (type[n] < 0 ? 0 : type[n]);
+        g_drive_fitted[n] = t >= 0 ? 1 : 0;
         drive_text += "floppy" + std::to_string(n) + "type=" + std::to_string(t) + "\n";
         if (t >= 0) {
             drives = n + 1;
@@ -404,6 +564,31 @@ PkcStatus translate_config(const char* uae_text, std::string& host_text, std::st
     if (any) {
         drive_text = "; Peekaboo's core: the drives (peekaboo.drive.*)\n" + drive_text +
                      "nr_floppies=" + std::to_string(drives) + "\n";
+    }
+    return PKC_OK;
+}
+
+// The configuration file: the head, the floppies inserted or ejected since configure (before the
+// first run), and what the core needs last.
+PkcStatus write_config(void)
+{
+    std::string text = g_config_head;
+    bool any = false;
+    for (int n = 0; n < 4; n++) {
+        if (!g_floppy[n].set) {
+            continue;
+        }
+        if (!any) {
+            text += "; Peekaboo's core: media_* before the first run\n";
+            any = true;
+        }
+        text += "floppy" + std::to_string(n) + "=" + g_floppy[n].path + "\n";
+        text += "floppy" + std::to_string(n) + "wp=" + (g_floppy[n].wp ? "true" : "false") + "\n";
+    }
+    text += "; Peekaboo's core: the host paces the machine\n";
+    text += "warp=true\n";
+    if (!write_text(g_config_path, text)) {
+        return fail(PKC_E_IO, "configure: can't write " + g_config_path);
     }
     return PKC_OK;
 }
@@ -428,6 +613,11 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
     }
     std::string host_text;
     std::string drive_text;
+    for (int n = 0; n < 4; n++) {
+        g_floppy[n] = FloppyLine{};
+        g_host_floppy[n].clear();
+        g_drive_fitted[n] = n == 0 ? 1 : -1;
+    }
     if (PkcStatus s = translate_config(uae_text, host_text, drive_text); s != PKC_OK) {
         return s;
     }
@@ -469,11 +659,10 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
     text += "rndseed=1\n";
     text += host_text;
     text += drive_text;
-    text += "; Peekaboo's core: the host paces the machine\n";
-    text += "warp=true\n";
+    g_config_head = text;
     g_config_path = join(g_save_dir, (std::string(stem) + ".uae").c_str());
-    if (!write_text(g_config_path, text)) {
-        return fail(PKC_E_IO, "configure: can't write " + g_config_path);
+    if (PkcStatus s = write_config(); s != PKC_OK) {
+        return s;
     }
     g_args = {"peekaboo_core", "-f", g_config_path};
     // Diagnostics: WinUAE's own command-line switches (e.g. -nomt, -log), space-separated.
@@ -494,6 +683,13 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
         }
     }
     g_configured = true;
+    {
+        std::lock_guard<std::mutex> lock(g_input_mutex);
+        for (PortHeld& held : g_port) {
+            held = PortHeld{};
+        }
+        g_input_resend = true;
+    }
     return PKC_OK;
 }
 
@@ -564,6 +760,11 @@ PkcStatus api_reset(PkcCore* core, uint32_t kind)
     if (!g_started) {
         return fail(PKC_E_STATE, "reset: no machine");
     }
+    {
+        // What the host holds goes back in after the reset (WinUAE's reset clears the ports).
+        std::lock_guard<std::mutex> lock(g_input_mutex);
+        g_input_resend = true;
+    }
     switch (kind) {
     case PKC_RESET_HARD:
         uae_reset(1, 0);
@@ -630,9 +831,12 @@ size_t api_read_audio(PkcCore* core, int16_t* buffer, size_t max_frames)
     return frames;
 }
 
-size_t api_poll_events(PkcCore*, PkcEvent*, size_t)
+size_t api_poll_events(PkcCore* core, PkcEvent* events, size_t cap)
 {
-    return 0;
+    if (check(core, "poll_events") != PKC_OK || !events) {
+        return 0;
+    }
+    return pkl_poll_events(events, cap);
 }
 
 PkcStatus api_push_input(PkcCore* core, const PkcInput* events, size_t count)
@@ -647,8 +851,25 @@ PkcStatus api_push_input(PkcCore* core, const PkcInput* events, size_t count)
     // F22: a kind this core doesn't take (PKC_INPUT_HOST_KEYS is PuAE's alone) is ignored, not
     // refused, so the rest of the push still arrives.
     for (size_t i = 0; i < count; i++) {
-        if (events[i].kind == PKC_INPUT_KEY) {
-            g_input.push_back(events[i]);
+        const PkcInput& ev = events[i];
+        switch (ev.kind) {
+        case PKC_INPUT_KEY:
+            g_input.push_back(ev);
+            break;
+        case PKC_INPUT_MOUSE:
+            if (ev.port < 2) {
+                g_port[ev.port].dx = ev.dx;
+                g_port[ev.port].dy = ev.dy;
+                g_port[ev.port].mouse_buttons = ev.buttons;
+            }
+            break;
+        case PKC_INPUT_JOYSTICK:
+            if (ev.port < 2) {
+                g_port[ev.port].joy = ev.buttons;
+            }
+            break;
+        default:
+            break;
         }
     }
     return PKC_OK;
@@ -664,10 +885,148 @@ PkcStatus unsupported(const char* what)
 PkcStatus api_apply_config(PkcCore*, const char*, PkcApplyResult*) { return unsupported("apply_config"); }
 PkcStatus api_get_config(PkcCore*, uint32_t, char*, size_t, size_t*) { return unsupported("get_config"); }
 PkcStatus api_redraw(PkcCore*) { return unsupported("redraw"); }
-PkcStatus api_media_insert(PkcCore*, uint32_t, const PkcMediaRequest*) { return unsupported("media_insert"); }
-PkcStatus api_media_eject(PkcCore*, uint32_t) { return unsupported("media_eject"); }
-PkcStatus api_media_get(PkcCore*, uint32_t, PkcMediaInfo*) { return unsupported("media_get"); }
-PkcStatus api_media_set_flags(PkcCore*, uint32_t, uint32_t) { return unsupported("media_set_flags"); }
+// The machine as the host owns it: none yet (configured, not run: the file is still to be read),
+// one (parked), or none at all.
+enum class Machine { None, Pending, Running };
+Machine machine_kind(void)
+{
+    if (!g_configured) {
+        return Machine::None;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_exited) {
+        return Machine::None;
+    }
+    return g_started ? Machine::Running : Machine::Pending;
+}
+
+PkcStatus floppy_slot(PkcCore* core, uint32_t slot, const char* what)
+{
+    if (PkcStatus s = check(core, what); s != PKC_OK) {
+        return s;
+    }
+    if (slot > PKC_MEDIA_DF0 + 3) {
+        return fail(PKC_E_UNSUPPORTED, std::string(what) + ": only DF0-DF3 so far");
+    }
+    return PKC_OK;
+}
+
+std::string forward_slashes(const char* path)
+{
+    std::string out = path ? path : "";
+    for (char& c : out) {
+        if (c == '\\') {
+            c = '/';
+        }
+    }
+    return out;
+}
+
+PkcStatus api_media_insert(PkcCore* core, uint32_t slot, const PkcMediaRequest* request)
+{
+    if (PkcStatus s = floppy_slot(core, slot, "media_insert"); s != PKC_OK) {
+        return s;
+    }
+    if (!request) {
+        return fail(PKC_E_ARGUMENT, "media_insert: no request");
+    }
+    const int n = int(slot - PKC_MEDIA_DF0);
+    switch (machine_kind()) {
+    case Machine::Running:
+        return pkl_media_insert(n, request->path, request->flags);
+    case Machine::Pending: {
+        if (g_drive_fitted[n] == 0) {
+            return fail(PKC_E_STATE, "media_insert: the drive isn't fitted");
+        }
+        FloppyLine& f = g_floppy[n];
+        if (!(request->flags & PKC_MEDIA_REINSERT)) {
+            f.path = forward_slashes(request->path);
+        } else if (!f.set) {
+            f.path = g_host_floppy[n];
+        }
+        f.set = true;
+        f.wp = (request->flags & PKC_MEDIA_WRITE_PROTECT) != 0;
+        return write_config();
+    }
+    default:
+        return fail(PKC_E_STATE, "media_insert: no machine");
+    }
+}
+
+PkcStatus api_media_eject(PkcCore* core, uint32_t slot)
+{
+    if (PkcStatus s = floppy_slot(core, slot, "media_eject"); s != PKC_OK) {
+        return s;
+    }
+    const int n = int(slot - PKC_MEDIA_DF0);
+    switch (machine_kind()) {
+    case Machine::Running:
+        return pkl_media_eject(n);
+    case Machine::Pending:
+        g_floppy[n].set = true;
+        g_floppy[n].path.clear();
+        return write_config();
+    default:
+        return fail(PKC_E_STATE, "media_eject: no machine");
+    }
+}
+
+PkcStatus api_media_get(PkcCore* core, uint32_t slot, PkcMediaInfo* info)
+{
+    if (PkcStatus s = floppy_slot(core, slot, "media_get"); s != PKC_OK) {
+        return s;
+    }
+    if (!info) {
+        return fail(PKC_E_ARGUMENT, "media_get: no info");
+    }
+    const uint32_t size = info->size ? info->size : uint32_t(sizeof(PkcMediaInfo));
+    PkcMediaInfo out{};
+    out.size = std::min<uint32_t>(size, uint32_t(sizeof(PkcMediaInfo)));
+    const int n = int(slot - PKC_MEDIA_DF0);
+    PkcStatus status = PKC_OK;
+    const Machine kind = machine_kind();
+    if (kind == Machine::None) {
+        return fail(PKC_E_STATE, "media_get: no machine");
+    }
+    if (kind == Machine::Running) {
+        status = pkl_media_get(n, &out);
+    } else {
+        // No machine yet: what the configuration will build.
+        const std::string path = g_floppy[n].set ? g_floppy[n].path : g_host_floppy[n];
+        out.slot_present = g_drive_fitted[n] > 0 ? 1 : 0;
+        out.present = path.empty() ? 0 : 1;
+        snprintf(out.path, sizeof(out.path), "%s", path.c_str());
+        if (path.empty() || (g_floppy[n].set && g_floppy[n].wp)) {
+            out.flags |= PKC_MEDIA_WRITE_PROTECT;
+        }
+    }
+    memcpy(info, &out, out.size);
+    return status;
+}
+
+PkcStatus api_media_set_flags(PkcCore* core, uint32_t slot, uint32_t flags)
+{
+    if (PkcStatus s = floppy_slot(core, slot, "media_set_flags"); s != PKC_OK) {
+        return s;
+    }
+    const int n = int(slot - PKC_MEDIA_DF0);
+    switch (machine_kind()) {
+    case Machine::Running:
+        return pkl_media_set_flags(n, flags);
+    case Machine::Pending: {
+        FloppyLine& f = g_floppy[n];
+        if (!f.set) {
+            f.set = true;
+            f.path = g_host_floppy[n];
+        }
+        f.wp = (flags & PKC_MEDIA_WRITE_PROTECT) != 0;
+        return write_config();
+    }
+    default:
+        return fail(PKC_E_STATE, "media_set_flags: no machine");
+    }
+}
+
 PkcStatus api_media_read_track(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("media_read_track"); }
 PkcStatus api_state_size(PkcCore*, size_t*) { return unsupported("state_size"); }
 PkcStatus api_state_save(PkcCore*, void*, size_t) { return unsupported("state_save"); }
@@ -721,6 +1080,8 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
     case PKC_SNAP_MEMORY_MAP:
         (void)index;
         return pkl_memory_map(rec, cap, needed);
+    case PKC_SNAP_DRIVE:
+        return pkl_drive_snapshot(index, rec, cap, needed);
     default:
         return unsupported("get_snapshot (this kind)");
     }
