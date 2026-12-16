@@ -674,6 +674,37 @@ PkcStatus translate_config(const char* uae_text, std::string& host_text, std::st
 
 // The configuration file: the head, the floppies inserted or ejected since configure (before the
 // first run), and what the core needs last.
+// The machine's field rate before WinUAE has worked it out (vblank_hz, when its thread starts):
+// a non-interlaced field, PAL 313 lines of 227 colour clocks, NTSC 263 of 227.5. The host paces
+// the machine by the rate it reads before the first frame, and the core's sound is made at this
+// rate (883 frames a PAL field at 44.1 kHz): 50 would run the machine 0.16% fast.
+const double kPalFps = double(CHIPSET_CLOCK_PAL) / (313.0 * 227.0);
+const double kNtscFps = double(CHIPSET_CLOCK_NTSC) / (263.0 * 227.5);
+double g_nominal_fps = kPalFps;
+
+double nominal_fps(const std::string& text)
+{
+    bool ntsc = false;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        size_t k = 0;
+        while (k < line.size() && isspace((unsigned char)line[k])) {
+            k++;
+        }
+        if (line.compare(k, 5, "ntsc=") == 0) {
+            const std::string v = line.substr(k + 5);
+            ntsc = v.compare(0, 4, "true") == 0 || v.compare(0, 3, "yes") == 0 || v == "1";
+        }
+    }
+    return ntsc ? kNtscFps : kPalFps;
+}
+
 PkcStatus write_config(void)
 {
     std::string text = g_config_head;
@@ -766,6 +797,7 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
     text += drive_text;
     g_config_head = text;
     g_window = window_from_config(text);
+    g_nominal_fps = nominal_fps(text);
     g_config_path = join(g_save_dir, (std::string(stem) + ".uae").c_str());
     g_state_path = join(g_save_dir, (std::string(stem) + ".uss").c_str());
     if (PkcStatus s = write_config(); s != PKC_OK) {
@@ -897,7 +929,7 @@ PkcStatus api_get_av_info(PkcCore* core, PkcAvInfo* info)
     }
     PkcAvInfo out{};
     out.size = sizeof(PkcAvInfo);
-    out.fps = (g_started && vblank_hz > 0) ? double(vblank_hz) : 50.0;
+    out.fps = (g_started && vblank_hz > 0) ? double(vblank_hz) : g_nominal_fps;
     out.sample_rate = double(g_audio_rate);
     out.base_width = out.max_width = g_window.width ? g_window.width : g_frame.width;
     out.base_height = out.max_height = g_window.height ? g_window.height : g_frame.height;
