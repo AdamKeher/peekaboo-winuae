@@ -39,7 +39,7 @@ extern "C" {
 #endif
 
 #define PKC_ABI_MAJOR 0
-#define PKC_ABI_MINOR 5
+#define PKC_ABI_MINOR 6
 
 #if defined(PKC_BUILDING_CORE)
 #if defined(_WIN32)
@@ -748,6 +748,32 @@ enum {
 enum {
     PKC_COND_ONE_SHOT = 1u << 0, /* removed when it fires */
     PKC_COND_DISABLED = 1u << 1,
+    /* ABI 0.6. stop_list: a PC or MEMORY condition made outside the API, by the core's own
+     * debugger console. It has an id like any other, given when it is first listed, and
+     * stop_remove takes it; stop_add refuses the flag. */
+    PKC_COND_FOREIGN = 1u << 2,
+    PKC_COND_LOG = 1u << 3, /* ABI 0.6, MEMORY: record each hit in PKC_STREAM_MEMWATCH, run on */
+    PKC_COND_CHANGED = 1u << 4, /* ABI 0.6, MEMORY: only a write that changes the value */
+};
+
+/* ABI 0.6: PkcStopCond::slot and cond_slot when the core is to choose. */
+#define PKC_SLOT_ANY 0xFFFFFFFFu
+/* ABI 0.6: a PC condition's addr when it stops at any PC its compare holds at: a node of the
+ * core's debugger that compares something else than the PC with ==, listed as it is (its own
+ * compare in cond_*, cond_slot = slot). stop_list only; stop_add refuses it. */
+#define PKC_PC_ANY 0xFFFFFFFFu
+
+/* ABI 0.6: a PC condition's register compare, PkcStopCond::cond_oper. */
+enum {
+    PKC_OPER_NONE = 0,
+    PKC_OPER_EQ = 1,
+    PKC_OPER_NE = 2,
+    PKC_OPER_LE = 3,
+    PKC_OPER_GE = 4,
+    PKC_OPER_LT = 5,
+    PKC_OPER_GT = 6,
+    PKC_OPER_RANGE = 7,  /* cond_value <= x <= cond_value2 */
+    PKC_OPER_NRANGE = 8, /* outside it */
 };
 
 enum {
@@ -759,6 +785,7 @@ enum {
     PKC_ACCESS_COPPER = 1u << 5,
     PKC_ACCESS_DMA = 1u << 6,
     PKC_ACCESS_VALUE = 1u << 7, /* only when (data & mask) == value */
+    PKC_ACCESS_PC = 1u << 8,    /* ABI 0.6: only the instruction at PkcStopCond::pc */
 };
 
 enum { PKC_BLIT_START = 1, PKC_BLIT_END = 2 };
@@ -778,6 +805,31 @@ typedef struct PkcStopCond
     uint64_t count;
     uint64_t vectors;
     const char* expr; /* may be NULL */
+    /* ABI 0.6. PC and MEMORY conditions are the core debugger's own breakpoint nodes and watch
+     * slots, the ones its console sets too (core-api.md F19): the tables are the one truth, and
+     * these calls a typed view of them. stop_list lists every node and slot in use, those the
+     * console made with PKC_COND_FOREIGN; such a one gets its id when first listed, keeps it
+     * while it stays as it is, and stop_remove takes it. A console command that removes or
+     * replaces an API-made one takes it off the list. Their stops are the core debugger's:
+     * run() reports PKC_STOP_DEBUGGER (debug_break), not the id.
+     * PC: addr; count = the hits it has still to pass before it fires (the core counts it down).
+     * MEMORY: addr..end inclusive; access = PKC_ACCESS_READ / WRITE / EXEC and who (or `source`);
+     * PKC_ACCESS_VALUE compares value & mask, `width` bytes of it (1, 2 or 4; 0 = from the
+     * range's length, 4 when that isn't 1, 2 or 4); PKC_ACCESS_PC; flags PKC_COND_LOG and
+     * PKC_COND_CHANGED. stop_add takes a free node or slot (PKC_SLOT_ANY: PuAE gives PC nodes
+     * from the top down and watch slots from the bottom up), or the one named if it is free;
+     * PKC_E_STATE when there is none. */
+    uint32_t slot;   /* the node (PC) or the watch slot (MEMORY); stop_add: PKC_SLOT_ANY or one */
+    uint32_t source; /* MEMORY: who, in the core's own terms (PuAE: MW_MASK_*); 0 = the who bits */
+    uint32_t pc;     /* MEMORY with PKC_ACCESS_PC: the one instruction whose accesses fire it */
+    /* PC: a register condition in a node of its own, (operand & cond_mask) cond_oper cond_value.
+     * PKC_OPER_NONE = no condition. cond_operand is the name the core's debugger gives it: "D0",
+     * "A7", "SR"; memory as "M<8 hex digits>.<B|W|L>". */
+    uint32_t cond_oper;
+    uint32_t cond_value, cond_mask;
+    uint32_t cond_slot; /* stop_add: PKC_SLOT_ANY or one */
+    char cond_operand[16];
+    uint32_t cond_value2; /* PKC_OPER_RANGE / NRANGE: the range's top */
 } PkcStopCond;
 
 /* ---- Event streams --------------------------------------------------------------------------- */
@@ -1205,7 +1257,8 @@ typedef struct PkcApi
     PkcStatus (*stop_remove)(PkcCore* core, uint32_t id);
     /* The live conditions: *count = how many; up to cap of them into ids and conds (either may be
      * NULL). A one-shot condition goes when it fires. An INSTRUCTIONS condition's count is the
-     * budget it has left. */
+     * budget it has left. The core's breakpoint nodes and watch slots are listed too, those its
+     * console made with PKC_COND_FOREIGN, a PC one's count the hits still to pass (ABI 0.6). */
     PkcStatus (*stop_list)(PkcCore* core, uint32_t* ids, PkcStopCond* conds, size_t cap,
                            size_t* count);
 
