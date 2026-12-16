@@ -71,7 +71,7 @@ feature that defines them switched off (`avioutput_requested`, `log_a2065`).
 | --- | --- |
 | `custom.cpp` | `PEEKABOO_HOOK(frame_end)` at the end of `vsync_handler_render()`, and `PEEKABOO_HOOK(frame_start)` in `vsync_do()` before `savestate_check()` (line 0, where WinUAE takes its own savestates), each inside `#ifdef PEEKABOO_CORE`; an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_custom_bplcon0()` (`od-peekaboo/picture.cpp`: PuAE's auto resolution ignores a frame by a BPLCON0 bit) |
 | `newcpu.cpp` | `PEEKABOO_HOOK(state_restored)` in `m68k_go()` after `savestate_restore_final()`, before the CPU runs, inside `#ifdef PEEKABOO_CORE` |
-| `inputdevice.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_inputdevice_set_cd32_pad(port, on)` (WinUAE's `cd32_pad_enabled`, which its first CD32 button event turns on and only a rescan of its mappings turns off) |
+| `inputdevice.cpp` | `PEEKABOO_HOOK(pot_pullup, joy, i, &charge);` in `cap_check()` after the CD32 pad's pull-up, and `PEEKABOO_HOOK(input_rescanned);` at the end of `inputdevice_updateconfig_internal()`, each inside `#ifdef PEEKABOO_CORE` (night run part E: PuAE's pin 9 pull-up, and the port lines said again after WinUAE rescans its mappings); an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_inputdevice_set_cd32_pad(port, on)` (WinUAE's `cd32_pad_enabled`, which its first CD32 button event turns on and only a rescan of its mappings turns off), `peekaboo_inputdevice_set_analog(port, on)` (`analog_port`: the pots count to the stick; no digital lines, no mouse) and `peekaboo_inputdevice_set_lines(port, button9, pen)` (`digital_port`: pin 9 a button line, pin 5 never; `lightpen_port`: a pen's pull-ups) - what WinUAE works out from its own mappings, which the core hasn't |
 | `savestate.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_savestate_save(hint)`, `save_state()`'s save to a memory zfile (uncompressed, no dialogs); and `if (PEEKABOO_HOOK(lean_save)) return 1;` in `save_state_internal()` after the first END marker (F25: no CONF or LOG chunk in a save to memory) |
 | `memory.cpp` | `if (PEEKABOO_HOOK(lean_save)) return NULL;` at the top of `save_rom()`, inside `#ifdef PEEKABOO_CORE` (F25: no ROM chunk in a save to memory) |
 | `zfile.cpp` | `PEEKABOO_HOOK_SCOPE(zfile_list)` at the top of `zfile_create()` and `zfile_fclose()`, inside `#ifdef PEEKABOO_CORE`: a recursive lock (`od-peekaboo/services.cpp`) on zfile's list of open files, which upstream changes unlocked; the services open archives on the host's threads while the emulator thread opens its own (savestates, disk images) |
@@ -88,7 +88,8 @@ Three hook shapes are allowed in an upstream file, each on one line inside `#ifd
 a call (`PEEKABOO_HOOK(name);`), a scope (`PEEKABOO_HOOK_SCOPE(name);`), and, since the night run
 of 16-17 Dec (Q4), a return on a flag the layer keeps: `if (PEEKABOO_HOOK(name)) return <value>;`.
 Anything more is an accessor block at the end of the file. The one returning hook is
-`lean_save` (`od-peekaboo/state.cpp`, F25).
+`lean_save` (`od-peekaboo/state.cpp`, F25). A call may pass arguments:
+`PEEKABOO_HOOK(pot_pullup, joy, i, &charge);` (`od-peekaboo/api.cpp`, night run part E).
 
 ## Behaviour the core imposes on the configuration
 
@@ -123,12 +124,36 @@ The host's text is read line by line (F21):
 `apply_config()` takes the same text (phase 1 part G). Every line is checked before any is
 applied, so a refused line changes nothing:
 
-- `peekaboo.port.<n>.device` (ports 0 and 1): `none`, `joystick` or `cd32`, at any time, the
-  machine or not, kept across `configure` (the host says it once, when it loads the core). It
-  decides what `push_input`'s port state reaches WinUAE: `none` takes no joystick state (in the
-  mouse port, the mouse alone: the default), and only a `cd32` port is sent the CD32 buttons and
-  has WinUAE's pad on (`peekaboo_inputdevice_set_cd32_pad`, each run). `analog`, `lightpen` and
-  `lightgun` are `PKC_E_UNSUPPORTED` (the fork takes no `PKC_INPUT_ANALOG` or `LIGHTPEN` yet).
+- `peekaboo.port.<n>.device` (ports 0 and 1): `none`, `joystick`, `cd32`, `analog`, and in port 1
+  `lightpen` or `lightgun`, at any time, the machine or not, kept across `configure` (the host
+  says it once, when it loads the core). It decides what `push_input`'s port state reaches
+  WinUAE: `none` takes no joystick state (in the mouse port, the mouse alone: the default), and
+  only a `cd32` port is sent the CD32 buttons and has WinUAE's pad on. Each port's lines are said
+  as PuAE's mappings have them, every run and after each rescan of WinUAE's own
+  (`say_port_lines`, `PEEKABOO_HOOK(input_rescanned)`), since the core has no mappings of its own.
+  Night run part E (Q6), all checked against PuAE with `tests/native/input_probe.s` (the words it
+  stores are PuAE's for the same input, `NativeCoreInput.*`):
+  - `analog`: the left stick (`PKC_INPUT_ANALOG` codes 0 and 1, the host having applied PuAE's
+    deadzone, and only what PuAE would send) charges the pots through `JOY<n>_HORIZ_POT` /
+    `VERT_POT` at PuAE's scale (`input.analog_joystick_multiplier=100`, `_offset=0` in the
+    configure text; WinUAE's defaults are 18 and -5). Fire 1, 2, yellow and fire 3 are the left,
+    right, up and down lines, as PuAE maps the pad's B, A, Y and X; no mouse. The right stick
+    (codes 2, 3) isn't taken: PuAE's analog stick mouse is the host's (motion on `PKC_INPUT_MOUSE`).
+  - `lightpen` / `lightgun`: `PKC_INPUT_LIGHTPEN` (port 1) points at a pixel of the picture last
+    handed over; the core works out where PuAE latches it (its `lightpen_update` from the place in
+    its buffer: `((x + border) >> shift >> 1) + 29`, the line below the pixel's own, none past its
+    buffer's right edge) and sets WinUAE's `lightpen_cx` / `_cy` (with `lightpen_x` / `_y`
+    negative, so WinUAE's own conversion leaves them). The pen's switch is the third button
+    (POTGOR bit 12), the gun's trigger the left line; `lightpen_crosshair=false`.
+  - Every port's pin 9 is pulled up as PuAE has it (`#ifdef __LIBRETRO__` in its `cap_check`): a
+    second button not held reads released. WinUAE pulls it up only for a port its own mappings
+    call a gamepad, so before this an idle joystick's second button read pressed.
+  - Two directions at once go up / down first, as PuAE sends them: the order moves JOYxDAT's
+    counter bits (`joymousecounter`).
+  - Not copied from PuAE: its pen is driven by the mouse, so its activation nudge steps port 0's
+    counter once, and the first trigger makes port 1 a mouse port (POT1DAT 0A0A from then on; a
+    released gun reads left, 8700). The beam read just before VERTB differs by a few cycles
+    (WinUAE 6's chipset raises it later).
 - `peekaboo.drive.<n>.type` and `.enabled` (`PKC_CAP_DRIVE_TYPES`): on a running machine
   `changed_prefs.floppyslots[n].dfxtype`, which WinUAE takes at the next frame end
   (`DISK_vsync`); before the first run, `floppy<n>type=` and `nr_floppies=` lines.
@@ -151,7 +176,7 @@ build (the header changes, and `api.cpp` recompiles, only when the text does).
 
 | File | Calls |
 | --- | --- |
-| `api.cpp` | the table: lifecycle, configuration, run and stop, output, input. Input: keys as edges; the mouse (relative motion, taken whole, through `INPUTEVENT_MOUSE<n>_HORIZ/VERT` with no maximum) and the joysticks (`INPUTEVENT_JOY<n>_*`, the CD32 pad's buttons too) as held state, Amiga numbering, sent to WinUAE only when they change: a joystick axis event marks its port's mouse motion as held (`mouse_deltanoreset`), so an idle stick sent each frame would stall a mouse on the same port. Everything is sent again after `configure` and `reset`. What each port holds comes from `peekaboo.port.<n>.device` (`apply_config`, below): before it, the stray CD32 button releases each resend made turned WinUAE's CD32 pad on in both ports, which floated the mouse's middle button line |
+| `api.cpp` | the table: lifecycle, configuration, run and stop, output, input. Input: keys as edges; the mouse (relative motion, taken whole, through `INPUTEVENT_MOUSE<n>_HORIZ/VERT` with no maximum) and the joysticks (`INPUTEVENT_JOY<n>_*`, the CD32 pad's buttons too) as held state, Amiga numbering, sent to WinUAE only when they change: a joystick axis event marks its port's mouse motion as held (`mouse_deltanoreset`), so an idle stick sent each frame would stall a mouse on the same port. Up / down go before left / right, as PuAE sends them. The analog stick (`PKC_INPUT_ANALOG` codes 0, 1) and the light pen (`PKC_INPUT_LIGHTPEN`, port 1) are held state too (night run part E, under `peekaboo.port.<n>.device` below). Everything is sent again after `configure` and `reset`. What each port holds comes from `peekaboo.port.<n>.device` (`apply_config`, below): before it, the stray CD32 button releases each resend made turned WinUAE's CD32 pad on in both ports, which floated the mouse's middle button line |
 | `api.cpp`, `picture.cpp`, the picture | `get_frame` hands over the picture PuAE would (night run part D, Q5): `picture.cpp` is PuAE's crop and centring (`update_audiovideo`, `retro_update_av_info`, `update_video_center_*`, `update_vresolution`, with PuAE's names), fed once a frame, as the frame is shown, from WinUAE's per-frame totals (`plffirstline_total`, `plflastline_total`, `diwfirstword_total`, `diwlastword_total`: calibrated against PuAE, lines 4 apart and the DIW words 36 lores pixels, with `tests/native/picture_probe.s`) instead of PuAE's `unlockscr()`. The options are `peekaboo.picture.*` (`resolution`, `vresolution`, `crop`, `crop_mode`, `crop_delay`, `horizontal_pos`, `vertical_pos`: PuAE's values), at `configure` and live through `apply_config`; an auto resolution or line mode changes WinUAE's `gfx_resolution` / `gfx_vresolution` as PuAE changes its own, and the last picture is shown again while that settles (PuAE's `old_frame`). `api.cpp` cuts the picture from WinUAE's buffer (`get_custom_topedge` is its origin, less the row it takes off a laced frame for WinUAE's filters), black past the buffer, and reports it in PuAE's terms: `PkcFrame`'s `window_x`, `window_y`, `pixel_shres`, `line_rows` (ABI 0.7) and `PKC_SNAP_DISPLAY_GEOMETRY` (`full_w`/`full_h` PuAE's canvas, `crop_x`/`crop_y`, `visible_left_border`, `frame_y_adjust`); `PKC_EVENT_GEOMETRY` when the picture changes shape. An RTG screen is handed over whole. Left out: the productivity modes, a PAL machine's fake NTSC, `puae_video_aspect`, the statusbar, PuAE's game hacks, auto-lores and auto-superhires. Known differences, all at the blanking edges: an uncropped hires window's last two columns (WinUAE's buffer stops two hires pixels short of PuAE's border), line 25 when the picture is moved above line 26, and a laced frame's last row. `get_av_info` gives PuAE's canvas for the options (720x287 hires, 360 lores, 1440 super-hires, twice the lines doubled) and 720/574 (NTSC 720/484). Its `fps` is WinUAE's `vblank_hz` once the machine runs (it follows the LOF bit: a long PAL field 49.92 Hz, a short one 50.08), and before that the long field's rate from the configuration (`ntsc=`: 59.83 Hz), which is what the host paces the machine by: Kickstart runs on long fields, and the core's sound is made at their rate (883 frames a PAL field at 44.1 kHz). `get_frame` copies only what the caller's `PkcFrame::size` has room for |
 | `media.cpp` | CD0 (`PKC_MEDIA_CD0`): `media_insert` / `eject` / `get` as PuAE's `adm_cd_*`, through `changed_prefs.cdslots[0]` and `set_config_changed()`; WinUAE's `blkdev_vsync` takes the old disc out at once and puts the new one in three seconds later, and `media_get` reports what the machine has (`currprefs`), with `PKC_MEDIA_ACTIVITY` from the CD LED. Before the first run `api.cpp` writes a `cdimage0=` line. `media_insert` / `eject` / `get` / `set_flags` on DF0-DF3 once the machine runs (`disk_insert`, `disk_eject`; a second insert of the same file with the same bytes only changes its protection, with other bytes it is a disk change (F27: the path and an FNV-1a hash of what each drive was given, recorded at the first stop and at each insert, eject and re-insert, forgotten at a restore); `PKC_MEDIA_REINSERT` takes the disk out and puts it back); `poll_events` (`PKC_EVENT_LED` for power, DF0-DF3 and the hard drive; `DRIVE_TRACK`, `DRIVE_MOTOR`, `DRIVE_WRITE`) and `PKC_SNAP_DRIVE`, from `gui_data` and the drives at each stop. Before the first run `api.cpp` writes `floppy<n>=` / `floppy<n>wp=` lines into the configuration instead (WinUAE reads it when the thread starts). The protection asked for is held at every frame end (`pkl_media_hold_protection`, four compares), because WinUAE's resets, the power-on one included, put each disk back unprotected: a `floppy<n>wp=` line alone is gone before the boot block is read |
 | `services.cpp` | `identify_rom` and `extract_archive` (`PKC_CAP_IDENTIFY_ROM`, `PKC_CAP_EXTRACT_ARCHIVE`), any thread, machine or not, one at a time. `identify_rom` hashes the file with rommgr's `getromdatabydata` after `addkeyfile(<key dir>/rom.key)`, as PuAE's `adm_identify_rom` does: 1 KB to 4 MB or `PKC_E_IO`, `PKC_E_NOT_FOUND` when the database doesn't know it, the machine list joined with `/`. `extract_archive` takes a `.zip` or `.7z` (anything else is refused, as PuAE's export refuses it), lists it with zfile's archivers (`archive_directory_zip` / `_7z`) and writes each file below the folder, leaving a file that is already there. The archivers are on (`WINUAE_UNIX_WITH_ARCHIVES`, upstream's LZMA SDK 16.04 fetch); with them zfile also opens zipped, 7z, LhA, LZX and DMS disk images |

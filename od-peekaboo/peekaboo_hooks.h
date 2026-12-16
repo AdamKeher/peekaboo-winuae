@@ -32,6 +32,14 @@ void peekaboo_hook_state_restored(void);
  * machine per image, so it is always the configuration's ROM) and the CONF and LOG chunks after
  * the END marker (savestate.cpp, save_state_internal). */
 bool peekaboo_hook_lean_save(void);
+/* A pot line in input mode with nothing charging it (inputdevice.cpp, cap_check): PuAE pulls
+ * every port's pin 9 (line 1) up (its `#ifdef __LIBRETRO__` there), so a second button that
+ * isn't held reads as released; WinUAE only for a port its own mappings call a gamepad. */
+void peekaboo_hook_pot_pullup(int port, int line, int* charge);
+/* WinUAE has rescanned its input mappings (inputdevice.cpp, inputdevice_updateconfig_internal:
+ * a reset, or an input setting changed at a vertical blank), which sets each port's lines from
+ * mappings the core hasn't: od-peekaboo says them again for what is in the ports. */
+void peekaboo_hook_input_rescanned(void);
 #endif
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)

@@ -3941,6 +3941,9 @@ static void cap_check(bool hsync)
 					if (charge == 0)
 						charge = 2;
 				}
+#ifdef PEEKABOO_CORE
+				PEEKABOO_HOOK(pot_pullup, joy, i, &charge);
+#endif
 
 			} else { // output?
 				charge = (potgo_value & pdat) ? 2 : -2; /* fast (dis)charge if output */
@@ -8188,6 +8191,9 @@ void inputdevice_updateconfig_internal (struct uae_prefs *srcprefs, struct uae_p
 			copyjport(dstprefs, srcprefs, i);
 		}
 	}
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(input_rescanned);
+#endif
 }
 
 void inputdevice_updateconfig (struct uae_prefs *srcprefs, struct uae_prefs *dstprefs)
@@ -10679,5 +10685,34 @@ void peekaboo_inputdevice_set_cd32_pad(int port, int on)
 {
 	if (port >= 0 && port < NORMAL_JPORTS)
 		cd32_pad_enabled[port] = on ? 1 : 0;
+}
+
+/* Whether Amiga port `port` holds an analog joystick (PuAE's analog device): its pots count to
+   the stick (analog_port), and nothing digital or mouse is read from it. WinUAE sets these from
+   its own input mappings (scanevents), and the core has none. */
+void peekaboo_inputdevice_set_analog(int port, int on)
+{
+	if (port < 0 || port >= NORMAL_JPORTS)
+		return;
+	analog_port[port][0] = analog_port[port][1] = on ? 1 : 0;
+	if (on) {
+		digital_port[port][0] = digital_port[port][1] = 0;
+		mouse_port[port] = 0;
+		cd32_pad_enabled[port] = 0;
+	}
+}
+
+/* Port `port`'s pot lines as PuAE's input mappings leave them (WinUAE works these out from its
+   own mappings, and its defaults have more than PuAE's): `button9` says pin 9 is a button line
+   (a joystick's second button, a pen's or a gun's), so its counter stops once the line has
+   charged; pin 5 never is. `pen` says a light pen or gun pulls both lines up (lightpen_port;
+   WinUAE sets it at the first light pen event and never clears it). */
+void peekaboo_inputdevice_set_lines(int port, int button9, int pen)
+{
+	if (port < 0 || port >= NORMAL_JPORTS)
+		return;
+	digital_port[port][0] = 0;
+	digital_port[port][1] = button9 ? 1 : 0;
+	lightpen_port[port] = pen ? 1 : 0;
 }
 #endif

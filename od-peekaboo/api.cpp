@@ -186,6 +186,16 @@ struct PortHeld
     int32_t dx = 0, dy = 0;     // mouse motion not taken yet: replaced by each push
     uint32_t mouse_buttons = 0; // PKC_MOUSE_*
     uint32_t joy = 0;           // PKC_JOY_*
+    // The left stick (PKC_INPUT_ANALOG codes 0, 1) as last pushed: what the pots count to, PuAE's
+    // deadzone already applied by the host. An axis not pushed keeps its value (PuAE sends
+    // nothing for a centred stick, and the counters keep theirs).
+    int32_t axis[2] = {0, 0};
+    bool axis_pushed[2] = {false, false};
+    // The light pen (PKC_INPUT_LIGHTPEN, port 1): plugged (code 1), the pixel of the picture it
+    // points at (x, y of a dx by dy picture) and its trigger (buttons bit 0).
+    bool pen = false;
+    int32_t pen_x = 0, pen_y = 0, pen_dx = 0, pen_dy = 0;
+    bool pen_trigger = false;
 };
 PortHeld g_port[2];
 bool g_input_resend = true; // send every port's state at the next run (a new machine, a reset)
@@ -193,7 +203,7 @@ bool g_input_resend = true; // send every port's state at the next run (a new ma
 // What is in Amiga ports 0 and 1 (peekaboo.port.<n>.device), under g_input_mutex. `None` in the
 // mouse port is the mouse alone; a joystick there is an injected one. Kept across configure:
 // the host says it once, when it loads the core.
-enum class PortDevice { None, Joystick, Cd32 };
+enum class PortDevice { None, Joystick, Cd32, Analog, LightPen, LightGun };
 PortDevice g_port_device[2] = {PortDevice::None, PortDevice::Joystick};
 
 // What WinUAE was last told, port by port (emulator thread). Only changes are sent: a joystick
@@ -203,8 +213,20 @@ struct PortSent
 {
     uint32_t dirs = 0;    // PKC_JOY_UP | DOWN | LEFT | RIGHT
     uint32_t buttons = 0; // the WinUAE buttons below, as bits
+    int32_t pot[2] = {INT32_MIN, INT32_MIN}; // an analog port's axes, as last sent
+    bool trigger = false;                    // a light pen's or lightgun's trigger
 };
 PortSent g_sent[2];
+
+// The picture last handed over and where WinUAE's buffer starts (pkl_frame_present, emulator
+// thread), for the light pen: the host points at a pixel of that picture.
+struct PenFrame
+{
+    bool valid = false;
+    PklPicture pic;
+    int ox = 0, oy = 0, res = 1, vres = 0;
+};
+PenFrame g_pen_frame;
 
 struct ButtonEvent
 {
@@ -229,6 +251,24 @@ const ButtonEvent kButtons[] = {
 } // namespace
 
 void peekaboo_inputdevice_set_cd32_pad(int port, int on); // inputdevice.cpp's accessor block
+void peekaboo_inputdevice_set_analog(int port, int on);
+void peekaboo_inputdevice_set_lines(int port, int button9, int pen);
+
+// PuAE's pin 9 pull-up (peekaboo_hooks.h): every port, any device.
+void peekaboo_hook_pot_pullup(int /*port*/, int line, int* charge)
+{
+    if (line == 1 && *charge == 0) {
+        *charge = 2;
+    }
+}
+
+void say_port_lines(void);
+
+// WinUAE's rescan reset the ports' lines (peekaboo_hooks.h). Emulator thread.
+void peekaboo_hook_input_rescanned(void)
+{
+    say_port_lines();
+}
 
 namespace {
 
@@ -270,6 +310,123 @@ uint32_t port_buttons(const PortHeld& held)
     return b;
 }
 
+// An analog joystick (PuAE's RETRO_DEVICE_PUAE_ANALOG, night run part E): the left stick charges
+// the port's pots through WinUAE's JOYn_HORIZ_POT / VERT_POT with PuAE's multiplier 100 and
+// offset 0 (configure's lines), x on pin 9 and y on pin 5; the fire buttons read as directions,
+// as PuAE maps RetroPad B, A, Y, X to UAE buttons 0-3 (fire 1 left, fire 2 right, yellow up,
+// fire 3 down). No mouse, no digital stick, no fire buttons.
+void apply_analog(int p, const PortHeld& held, PortSent& sent, bool resend)
+{
+    static const int kPots[2][2] = {{INPUTEVENT_JOY1_HORIZ_POT, INPUTEVENT_JOY1_VERT_POT},
+                                    {INPUTEVENT_JOY2_HORIZ_POT, INPUTEVENT_JOY2_VERT_POT}};
+    for (int a = 0; a < 2; a++) {
+        if (held.axis_pushed[a] && (resend || held.axis[a] != sent.pot[a])) {
+            send_input_event(kPots[p][a], held.axis[a], 32768, 0);
+            sent.pot[a] = held.axis[a];
+        }
+    }
+    static const int kDirs[2][4] = {
+        {INPUTEVENT_JOY1_LEFT, INPUTEVENT_JOY1_RIGHT, INPUTEVENT_JOY1_UP, INPUTEVENT_JOY1_DOWN},
+        {INPUTEVENT_JOY2_LEFT, INPUTEVENT_JOY2_RIGHT, INPUTEVENT_JOY2_UP, INPUTEVENT_JOY2_DOWN}};
+    static const uint32_t kBits[4] = {PKC_JOY_LEFT, PKC_JOY_RIGHT, PKC_JOY_UP, PKC_JOY_DOWN};
+    uint32_t dirs = 0;
+    if (held.joy & PKC_JOY_FIRE1) {
+        dirs |= PKC_JOY_LEFT;
+    }
+    if (held.joy & PKC_JOY_FIRE2) {
+        dirs |= PKC_JOY_RIGHT;
+    }
+    if (held.joy & PKC_JOY_YELLOW) {
+        dirs |= PKC_JOY_UP;
+    }
+    if (held.joy & PKC_JOY_FIRE3) {
+        dirs |= PKC_JOY_DOWN;
+    }
+    for (int i = 0; i < 4; i++) {
+        if ((resend && (dirs & kBits[i])) || ((dirs ^ sent.dirs) & kBits[i])) {
+            send_input_event(kDirs[p][i], (dirs & kBits[i]) ? 1 : 0, 1, 0);
+        }
+    }
+    sent.dirs = dirs;
+    for (size_t b = 0; b < sizeof kButtons / sizeof kButtons[0]; b++) {
+        if (sent.buttons & (1u << b)) {
+            send_input_event(kButtons[b].ev[p], 0, 1, 0);
+        }
+    }
+    sent.buttons = 0;
+}
+
+constexpr int kPenNudge = 2; // the host's kPenNudgeLead (core/PortDeviceInput.h)
+
+// The light pen or lightgun in port 1 (night run part E): pointed at a pixel of the picture last
+// handed over, which is a place in WinUAE's buffer (lightpen_x / lightpen_y, as WinUAE's own
+// window sets them from its mouse), latched by the chipset as the beam passes it. The pen's
+// switch is port 1's third button (POTGOR bit 12), the gun's trigger its left direction. WinUAE
+// turns the pen off at a reset and when it rescans its mappings, so it is said every run.
+void apply_pen(PortDevice device, const PortHeld& held, PortSent& sent, bool resend)
+{
+    const bool pen = device == PortDevice::LightPen || device == PortDevice::LightGun;
+    const PenFrame& f = g_pen_frame;
+    if (pen && held.pen && held.pen_dx > 0 && held.pen_dy > 0 && f.valid && f.pic.width > 0 &&
+        f.pic.height > 0) {
+        const int x = int(int64_t(held.pen_x) * f.pic.width / held.pen_dx);
+        const int y = int(int64_t(held.pen_y) * f.pic.height / held.pen_dy);
+        const int wm = std::max(1, f.pic.width_multiplier);
+        const int rpl = std::max(1, f.pic.rows_per_line);
+        // Where PuAE latches a pen on that pixel, worked out as its lightpen_update does from
+        // the place in its buffer (`bx`: the crop's left edge plus the pixel; the host's
+        // kPenNudgeLead and PuAE's activation nudge leave the first two pixels on the third):
+        // ((bx + visible_left_border) >> lores_shift >> 1) + 29, the line below the pixel's own;
+        // and nowhere if the place is off its buffer's right edge, or the beam position is off
+        // the left of the line or past the frame.
+        const int bx = f.pic.left - f.pic.vlb + std::max(x, kPenNudge);
+        const int hpos = (f.pic.left + std::max(x, kPenNudge)) / (2 * wm) + 29;
+        const int line = f.pic.top_line + (f.pic.top_row + y) / rpl + 1;
+        const bool out = bx >= f.pic.full_w || hpos <= 0x18 - 1 || line >= maxvpos;
+        // WinUAE latches where lightpen_cx / _cy say; with lightpen_x / _y negative its
+        // lightpen_update (drawing.cpp) leaves them alone.
+        lightpen_x[0] = lightpen_y[0] = -1;
+        lightpen_cx[0] = out ? -1 : hpos;
+        lightpen_cy[0] = out ? -1 : line;
+        lightpen_active |= 1;
+        lightpen_enabled = 1;
+    } else {
+        lightpen_cx[0] = lightpen_cy[0] = -1;
+        lightpen_active &= ~1;
+        lightpen_enabled = 0;
+    }
+    const bool trigger = pen && held.pen && held.pen_trigger;
+    const int ev = device == PortDevice::LightGun ? INPUTEVENT_JOY2_LEFT : INPUTEVENT_JOY2_3RD_BUTTON;
+    if ((resend && trigger) || trigger != sent.trigger) {
+        send_input_event(ev, trigger ? 1 : 0, 1, 0);
+        sent.trigger = trigger;
+    }
+}
+
+} // namespace
+
+// What is in each port as apply_input last said it. Emulator thread.
+static PortDevice g_lines_device[2] = {PortDevice::Joystick, PortDevice::Joystick};
+
+// Each port's lines as PuAE's mappings have them for what is in it (inputdevice.cpp's
+// accessors): a CD32 pad's, an analog stick's pots, the button lines and a pen's pull-ups. Said
+// each run, and again when WinUAE rescans its own mappings mid-run (peekaboo_hook_input_rescanned).
+// Emulator thread.
+void say_port_lines(void)
+{
+    for (int p = 0; p < 2; p++) {
+        const PortDevice d = g_lines_device[p];
+        const bool pen = d == PortDevice::LightPen || d == PortDevice::LightGun;
+        peekaboo_inputdevice_set_cd32_pad(p, d == PortDevice::Cd32 ? 1 : 0);
+        peekaboo_inputdevice_set_analog(p, d == PortDevice::Analog ? 1 : 0);
+        if (d != PortDevice::Analog) {
+            peekaboo_inputdevice_set_lines(p, d != PortDevice::None ? 1 : 0, pen ? 1 : 0);
+        }
+    }
+}
+
+namespace {
+
 void apply_input(void)
 {
     std::vector<PkcInput> events;
@@ -295,6 +452,20 @@ void apply_input(void)
     }
     for (int p = 0; p < 2; p++) {
         PortHeld& held = port[p];
+        g_lines_device[p] = device[p];
+        if (device[p] == PortDevice::Analog) {
+            apply_analog(p, held, g_sent[p], resend);
+            continue;
+        }
+        // A light pen or lightgun in port 1 is all there is in it: no stick, no mouse.
+        if (p == 1) {
+            apply_pen(device[1], held, g_sent[1], resend);
+            if (device[1] == PortDevice::LightPen || device[1] == PortDevice::LightGun) {
+                held.joy = 0;
+                held.mouse_buttons = 0;
+                held.dx = held.dy = 0;
+            }
+        }
         // A port with no joystick in it takes none of the joystick's state (the mouse's buttons
         // still), and only a CD32 pad is sent the CD32 buttons: one CD32 event turns WinUAE's pad
         // on for the port, which floats the third button line (no middle mouse button).
@@ -316,11 +487,13 @@ void apply_input(void)
             const int v = (dirs & PKC_JOY_UP) ? -1 : (dirs & PKC_JOY_DOWN) ? 1 : 0;
             const bool sent_h = (sent.dirs & (PKC_JOY_LEFT | PKC_JOY_RIGHT)) != 0;
             const bool sent_v = (sent.dirs & (PKC_JOY_UP | PKC_JOY_DOWN)) != 0;
-            if (h || sent_h || (resend && dirs)) {
-                send_input_event(p ? INPUTEVENT_JOY2_HORIZ : INPUTEVENT_JOY1_HORIZ, h, 1, 0);
-            }
+            // Up / down before left / right, as PuAE sends them (libretro-mapper.c): the order
+            // two directions arrive in moves JOYxDAT's counter bits (joymousecounter).
             if (v || sent_v || (resend && dirs)) {
                 send_input_event(p ? INPUTEVENT_JOY2_VERT : INPUTEVENT_JOY1_VERT, v, 1, 0);
+            }
+            if (h || sent_h || (resend && dirs)) {
+                send_input_event(p ? INPUTEVENT_JOY2_HORIZ : INPUTEVENT_JOY1_HORIZ, h, 1, 0);
             }
             sent.dirs = dirs;
         }
@@ -332,10 +505,10 @@ void apply_input(void)
             }
         }
         sent.buttons = buttons;
-        // Releasing a CD32 button (a pad taken out) turned the pad on again; and WinUAE turns it
-        // off when it rescans its mappings (a reset). The port says which, each run.
-        peekaboo_inputdevice_set_cd32_pad(p, device[p] == PortDevice::Cd32);
     }
+    // Releasing a CD32 button (a pad taken out) turned the pad on again: the lines are said after
+    // the events.
+    say_port_lines();
 }
 
 // ---- The emulator thread ------------------------------------------------------------------------
@@ -523,7 +696,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.size = sizeof(PkcCaps);
     out.until_mask = (1u << PKC_UNTIL_FRAME_END) | (1u << PKC_UNTIL_FRAMES) |
                      (1u << PKC_UNTIL_STOP_ONLY);
-    out.input_mask = (1u << PKC_INPUT_KEY) | (1u << PKC_INPUT_MOUSE) | (1u << PKC_INPUT_JOYSTICK);
+    out.input_mask = (1u << PKC_INPUT_KEY) | (1u << PKC_INPUT_MOUSE) | (1u << PKC_INPUT_JOYSTICK) |
+                     (1u << PKC_INPUT_ANALOG) | (1u << PKC_INPUT_LIGHTPEN);
     out.space_mask = 1u << PKC_SPACE_CPU;
     out.snapshot_mask = (uint64_t(1) << PKC_SNAP_MEMORY_MAP) | (uint64_t(1) << PKC_SNAP_DRIVE) |
                         (uint64_t(1) << PKC_SNAP_DISPLAY_GEOMETRY) |
@@ -763,6 +937,11 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
     // power-up delay before the CPU starts, disk timing and power-up memory. A fixed seed makes
     // a cold boot the same every time.
     text += "rndseed=1\n";
+    // PuAE's analog joystick scale (its input_get_default_joystick: multiplier 100, offset 0;
+    // WinUAE's defaults are 18 and -5) and no crosshair over the light pen's place (PuAE draws
+    // none). The host's lines come after and win.
+    text += "input.analog_joystick_multiplier=100\ninput.analog_joystick_offset=0\n";
+    text += "lightpen_crosshair=false\n";
     text += host_text;
     text += drive_text;
     g_config_head = text;
@@ -984,6 +1163,24 @@ PkcStatus api_push_input(PkcCore* core, const PkcInput* events, size_t count)
                 g_port[ev.port].joy = ev.buttons;
             }
             break;
+        case PKC_INPUT_ANALOG:
+            // The left stick; the right one is PuAE's analog mouse, which this core hasn't.
+            if (ev.port < 2 && ev.code < 2) {
+                g_port[ev.port].axis[ev.code] = ev.value;
+                g_port[ev.port].axis_pushed[ev.code] = true;
+            }
+            break;
+        case PKC_INPUT_LIGHTPEN:
+            if (ev.port == 1) {
+                PortHeld& held = g_port[1];
+                held.pen = ev.code == 1;
+                held.pen_x = ev.x;
+                held.pen_y = ev.y;
+                held.pen_dx = ev.dx;
+                held.pen_dy = ev.dy;
+                held.pen_trigger = (ev.buttons & 1u) != 0;
+            }
+            break;
         default:
             break;
         }
@@ -1084,8 +1281,13 @@ PkcStatus parse_apply_line(const std::string& raw, int line_no, ApplyLine& out)
             out.device = PortDevice::Joystick;
         } else if (value == "cd32") {
             out.device = PortDevice::Cd32;
-        } else if (value == "analog" || value == "lightpen" || value == "lightgun") {
-            return fail(PKC_E_UNSUPPORTED, where + ": this core has no " + value + " yet");
+        } else if (value == "analog") {
+            out.device = PortDevice::Analog;
+        } else if ((value == "lightpen" || value == "lightgun") && n == 1) {
+            // The Amiga's light pen input is port 1's (PuAE's too).
+            out.device = value == "lightpen" ? PortDevice::LightPen : PortDevice::LightGun;
+        } else if (value == "lightpen" || value == "lightgun") {
+            return fail(PKC_E_CONFIG, where + ": a light pen goes in port 1");
         } else {
             return fail(PKC_E_CONFIG, where + ": not a port device");
         }
@@ -1946,6 +2148,12 @@ void pkl_frame_present(const struct unix_video_frame* frame)
     g_geometry.crop_y = pic.crop_y;
     g_geometry.visible_left_border = pic.vlb;
     g_geometry.frame_y_adjust = pic.ya;
+    g_pen_frame.valid = true;
+    g_pen_frame.pic = pic;
+    g_pen_frame.ox = ox;
+    g_pen_frame.oy = oy;
+    g_pen_frame.res = res;
+    g_pen_frame.vres = vres;
     g_frame.window_x = uint32_t((pic.left << RES_MAX) / wm);
     g_frame.window_y = uint32_t(pic.top_line + pic.top_row / rpl);
     g_frame.pixel_shres = uint32_t((1 << RES_MAX) / wm);
