@@ -77,6 +77,7 @@ feature that defines them switched off (`avioutput_requested`, `log_a2065`).
 | `od-generic/fsdb_posix.cpp` | `raw_time()`: no `tm_gmtoff` or `st_mtim` under `_WIN32` |
 | `od-unix/filesys_host.cpp` | `unix_local_offset()` and `my_stat()`: the same |
 | `disk.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_disk_write_protected`, `peekaboo_disk_force_write_protect` (the drive's forced protection and the slot's, never the host file's mode, which `disk_setwriteprotect` would change), `peekaboo_disk_busy` (an insert or eject still in its delay), `peekaboo_disk_cylinder`, `peekaboo_disk_forced_write_protect` |
+| `.github/workflows/peekaboo-core.yml` | a new file beside upstream's workflows: builds the library and `pkc_run` on macOS and Linux, checks the one export, and boots the built-in AROS ROM twice (the same picture every frame, the same audio). Started by hand (`workflow_dispatch`); upstream's `build-winuae-binary.yml` is unchanged |
 
 Hooks are declared in `od-peekaboo/peekaboo_hooks.h`, which is force-included into upstream's
 targets, so a hook is one line in an upstream file and needs no `#include`.
