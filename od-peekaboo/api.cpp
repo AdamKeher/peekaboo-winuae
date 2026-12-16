@@ -146,6 +146,12 @@ struct FloppyLine
     bool wp = false;
 };
 FloppyLine g_floppy[4];
+// CD0 before the first run: media_insert/eject while pending, as a cdimage0= line.
+struct CdLine
+{
+    bool set = false;
+    std::string path;
+} g_cd;
 std::string g_host_floppy[4];  // the host's own floppy<n>= lines, for media_get before a run
 int g_drive_fitted[4] = {1, -1, -1, -1};  // 1 fitted, 0 not, -1 the host didn't say
 
@@ -575,11 +581,12 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
                         (uint64_t(1) << PKC_SNAP_DISPLAY_GEOMETRY) |
                         (uint64_t(1) << PKC_SNAP_FRAME_START) |
                         (uint64_t(1) << PKC_SNAP_FRAME_START_STATE);
-    // DF0-DF3; floppy write protection through media_set_flags.
-    out.media_mask = 0xFu;
+    // DF0-DF3; floppy write protection through media_set_flags. CD0, as PuAE's adm_cd_*.
+    out.media_mask = 0xFu | (1u << PKC_MEDIA_CD0);
     out.flags |= PKC_CAP_MEDIA_FLAGS;
     out.flags |= PKC_CAP_STATE;
     out.flags |= PKC_CAP_DRIVE_TYPES; // peekaboo.drive.<n>.type in apply_config
+    out.flags |= PKC_CAP_IDENTIFY_ROM | PKC_CAP_EXTRACT_ARCHIVE; // services.cpp
     out.knob_mask = uint64_t(1) << PKC_KNOB_STATE_CAPTURE;
     out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
                      (1u << PKC_EVENT_DRIVE_MOTOR) | (1u << PKC_EVENT_DRIVE_WRITE);
@@ -720,6 +727,10 @@ PkcStatus write_config(void)
         text += "floppy" + std::to_string(n) + "=" + g_floppy[n].path + "\n";
         text += "floppy" + std::to_string(n) + "wp=" + (g_floppy[n].wp ? "true" : "false") + "\n";
     }
+    if (g_cd.set) {
+        text += "; Peekaboo's core: CD0 before the first run\n";
+        text += "cdimage0=" + (g_cd.path.empty() ? std::string() : "\"" + g_cd.path + "\",") + "\n";
+    }
     text += "; Peekaboo's core: the host paces the machine\n";
     text += "warp=true\n";
     if (!write_text(g_config_path, text)) {
@@ -754,6 +765,7 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
         g_drive_fitted[n] = n == 0 ? 1 : -1;
         pkl_media_want_protection(n, -1);
     }
+    g_cd = CdLine{};
     if (PkcStatus s = translate_config(uae_text, host_text, drive_text); s != PKC_OK) {
         return s;
     }
@@ -1284,8 +1296,33 @@ std::string forward_slashes(const char* path)
     return out;
 }
 
+// CD0: the disc goes in at the machine's next vsync (WinUAE's blkdev_vsync, three seconds after
+// the old one comes out), as PuAE's adm_cd_insert puts it in at its next configuration check.
+PkcStatus cd_insert(const PkcMediaRequest* request)
+{
+    if (!request || !request->path) {
+        return fail(PKC_E_ARGUMENT, "media_insert: no request or path");
+    }
+    switch (machine_kind()) {
+    case Machine::Running:
+        return pkl_cd_insert(request->path);
+    case Machine::Pending:
+        g_cd.set = true;
+        g_cd.path = forward_slashes(request->path);
+        return write_config();
+    default:
+        return fail(PKC_E_STATE, "media_insert: no machine");
+    }
+}
+
 PkcStatus api_media_insert(PkcCore* core, uint32_t slot, const PkcMediaRequest* request)
 {
+    if (slot == PKC_MEDIA_CD0) {
+        if (PkcStatus s = check(core, "media_insert"); s != PKC_OK) {
+            return s;
+        }
+        return cd_insert(request);
+    }
     if (PkcStatus s = floppy_slot(core, slot, "media_insert"); s != PKC_OK) {
         return s;
     }
@@ -1318,6 +1355,21 @@ PkcStatus api_media_insert(PkcCore* core, uint32_t slot, const PkcMediaRequest* 
 
 PkcStatus api_media_eject(PkcCore* core, uint32_t slot)
 {
+    if (slot == PKC_MEDIA_CD0) {
+        if (PkcStatus s = check(core, "media_eject"); s != PKC_OK) {
+            return s;
+        }
+        switch (machine_kind()) {
+        case Machine::Running:
+            return pkl_cd_eject();
+        case Machine::Pending:
+            g_cd.set = true;
+            g_cd.path.clear();
+            return write_config();
+        default:
+            return fail(PKC_E_STATE, "media_eject: no machine");
+        }
+    }
     if (PkcStatus s = floppy_slot(core, slot, "media_eject"); s != PKC_OK) {
         return s;
     }
@@ -1336,7 +1388,9 @@ PkcStatus api_media_eject(PkcCore* core, uint32_t slot)
 
 PkcStatus api_media_get(PkcCore* core, uint32_t slot, PkcMediaInfo* info)
 {
-    if (PkcStatus s = floppy_slot(core, slot, "media_get"); s != PKC_OK) {
+    if (PkcStatus s = slot == PKC_MEDIA_CD0 ? check(core, "media_get")
+                                            : floppy_slot(core, slot, "media_get");
+        s != PKC_OK) {
         return s;
     }
     if (!info) {
@@ -1351,7 +1405,16 @@ PkcStatus api_media_get(PkcCore* core, uint32_t slot, PkcMediaInfo* info)
     if (kind == Machine::None) {
         return fail(PKC_E_STATE, "media_get: no machine");
     }
-    if (kind == Machine::Running) {
+    if (slot == PKC_MEDIA_CD0) {
+        if (kind == Machine::Running) {
+            status = pkl_cd_get(&out);
+        } else {
+            // Pending: what media_insert asked for; the launch's own cdimage0 line isn't read.
+            out.slot_present = 1;
+            out.present = g_cd.set && !g_cd.path.empty() ? 1 : 0;
+            snprintf(out.path, sizeof(out.path), "%s", g_cd.set ? g_cd.path.c_str() : "");
+        }
+    } else if (kind == Machine::Running) {
         status = pkl_media_get(n, &out);
     } else {
         // No machine yet: what the configuration will build.
@@ -1677,8 +1740,14 @@ PkcStatus api_clipboard_get(PkcCore*, uint32_t, void*, size_t, size_t*) { return
 PkcStatus api_cputest_begin(PkcCore*) { return unsupported("cputest_begin"); }
 PkcStatus api_cputest_run(PkcCore*, void*, size_t, const uint32_t*, size_t, const uint32_t*, uint8_t*, size_t) { return unsupported("cputest_run"); }
 PkcStatus api_cputest_end(PkcCore*) { return unsupported("cputest_end"); }
-PkcStatus api_identify_rom(const char*, const char*, PkcRomInfo*) { return unsupported("identify_rom"); }
-PkcStatus api_extract_archive(const char*, const char*) { return unsupported("extract_archive"); }
+PkcStatus api_identify_rom(const char* path, const char* key_dir, PkcRomInfo* info)
+{
+    return pkl_identify_rom(path, key_dir, info);
+}
+PkcStatus api_extract_archive(const char* archive, const char* dest_dir)
+{
+    return pkl_extract_archive(archive, dest_dir);
+}
 PkcStatus api_whdload_prepare(const PkcWhdloadRequest*, PkcWhdloadResult*) { return unsupported("whdload_prepare"); }
 PkcStatus api_drive_bridge_drivers(char*, size_t, size_t*) { return unsupported("drive_bridge_drivers"); }
 PkcStatus api_drive_bridge_ports(char*, size_t, size_t*) { return unsupported("drive_bridge_ports"); }

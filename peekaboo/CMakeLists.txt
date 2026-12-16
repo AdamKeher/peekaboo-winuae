@@ -42,13 +42,17 @@ set(PEEKABOO_UPSTREAM_OFF
     # Phase 1 turns these back on, one at a time, each with its Windows side.
     WITH_SLIRP WITH_SANA2 WITH_UAENET_PCAP WITH_BSDSOCKET WITH_MIDI WITH_MIDIEMU WITH_LIBMPEG2
     WITH_NATIVE_HARDDRIVES WITH_NATIVE_CD WITH_NATIVE_SCSI WITH_UAESERIAL WITH_UAENATIVE
-    WITH_CAPS WITH_FLOPPYBRIDGE WITH_ARCHIVES WITH_CHD WITH_PRINTER_EMULATION WITH_PROWIZARD
+    WITH_CAPS WITH_FLOPPYBRIDGE WITH_CHD WITH_PRINTER_EMULATION WITH_PROWIZARD
 )
+# On: the archivers (zip, 7z, lha, lzx, dms, warp) - extract_archive's (od-peekaboo/services.cpp)
+# and zfile's, which opens archived and packed disk images with them. 7z needs the LZMA SDK,
+# which upstream fetches (WINUAE_LZMA_SDK_FETCH, a pinned SHA-256) into the build directory.
+set(WINUAE_UNIX_WITH_ARCHIVES ON)
 foreach(opt IN LISTS PEEKABOO_UPSTREAM_OFF)
     set(WINUAE_UNIX_${opt} OFF)
 endforeach()
 foreach(fetch IN ITEMS FREETYPE_FETCH LUA_FETCH QEMU_UAE_BUILDER_FETCH FLOPPYBRIDGE_FETCH
-                       DRIVE_SOUNDS_FETCH LZMA_SDK_FETCH)
+                       DRIVE_SOUNDS_FETCH)
     set(WINUAE_${fetch} OFF)
 endforeach()
 set(BUILD_TESTING OFF)
@@ -140,6 +144,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/logging.cpp"
     "${WINUAE_ROOT}/od-peekaboo/media.cpp"
     "${WINUAE_ROOT}/od-peekaboo/screenshot.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/services.cpp"
     "${WINUAE_ROOT}/od-peekaboo/state.cpp"
     "${WINUAE_ROOT}/od-peekaboo/sound.cpp"
     "${WINUAE_ROOT}/od-peekaboo/support.cpp"

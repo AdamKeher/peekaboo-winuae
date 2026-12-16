@@ -182,6 +182,9 @@ static void checkarchiveparent (struct zfile *z)
 static struct zfile *zfile_create (struct zfile *prev, const TCHAR *originalname)
 {
 	struct zfile *z;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK_SCOPE(zfile_list);
+#endif
 
 	z = xmalloc (struct zfile, 1);
 	if (!z)
@@ -233,6 +236,9 @@ void zfile_exit (void)
 
 int zfile_fclose (struct zfile *f)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK_SCOPE(zfile_list);
+#endif
 	//write_log (_T("%p\n"), f);
 	if (!f)
 		return 0;

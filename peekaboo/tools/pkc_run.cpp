@@ -306,8 +306,17 @@ static bool check_table(const PkcApi* api, PkcCore* core, const PkcHost* host)
     expect("action", api->action(core, PKC_ACTION_FREEZE, nullptr, 0));
     expect("clipboard_get", api->clipboard_get(core, PKC_CLIP_TEXT, buf, sizeof buf, &needed));
     expect("cputest_end", api->cputest_end(core));
-    expect("extract_archive", api->extract_archive("", ""));
     (void)id;
+    // The services need no machine (services.cpp): a file that isn't there is PKC_E_IO.
+    PkcRomInfo rom{};
+    rom.size = sizeof rom;
+    const PkcStatus identified = api->identify_rom("", nullptr, &rom);
+    const PkcStatus extracted = api->extract_archive("", "");
+    if (identified != PKC_E_IO || extracted != PKC_E_IO) {
+        fprintf(stderr, "pkc_run: identify_rom returned %d and extract_archive %d for no file, "
+                        "not PKC_E_IO\n", int(identified), int(extracted));
+        ok = false;
+    }
 
     PkcCore* second = nullptr;
     const PkcStatus again = api->create(host, &second);
@@ -322,8 +331,12 @@ static bool check_table(const PkcApi* api, PkcCore* core, const PkcHost* host)
         ok = false;
     }
     printf("table  %d calls PKC_E_UNSUPPORTED, %d PKC_E_STATE, second create PKC_E_STATE, "
-           "caps until 0x%x\n",
-           unsupported, need_machine, unsigned(caps.until_mask));
+           "caps until 0x%x, services %s\n",
+           unsupported, need_machine, unsigned(caps.until_mask),
+           (caps.flags & (PKC_CAP_IDENTIFY_ROM | PKC_CAP_EXTRACT_ARCHIVE)) ==
+                   (PKC_CAP_IDENTIFY_ROM | PKC_CAP_EXTRACT_ARCHIVE)
+               ? "identify_rom, extract_archive"
+               : "none");
     return ok;
 }
 

@@ -61,9 +61,17 @@ PkcStatus pkl_media_set_flags(int drive, uint32_t flags);
  * every disk back unprotected. Any thread; the hold runs on the emulator thread. */
 void pkl_media_want_protection(int drive, int wanted);
 void pkl_media_hold_protection(void);
+/* CD0, as PuAE's adm_cd_* (a machine running; the host owns it). */
+PkcStatus pkl_cd_insert(const char* path);
+PkcStatus pkl_cd_eject(void);
+PkcStatus pkl_cd_get(PkcMediaInfo* info);
 /* F27: forget what each drive was given (a restore brings the state's disks); the next stop
  * records them again. */
 void pkl_media_forget(void);
+
+/* services.cpp: identify_rom and extract_archive (no PkcCore; any thread, machine or not). */
+PkcStatus pkl_identify_rom(const char* path, const char* key_dir, PkcRomInfo* info);
+PkcStatus pkl_extract_archive(const char* archive, const char* dest_dir);
 
 /* state.cpp: savestates (the host owns the machine). The bound is fixed for a configuration;
  * capture takes WinUAE's stream to memory, without PIC0 and what follows the first END. */

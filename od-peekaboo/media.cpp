@@ -313,6 +313,45 @@ PkcStatus pkl_media_set_flags(int n, uint32_t flags)
     return PKC_OK;
 }
 
+// ---- CD0 (the CD32's and CDTV's drive, or a SCSI CD unit 0) -------------------------------------
+//
+// As PuAE's adm_cd_insert / adm_cd_eject / adm_cd_get_image: the request goes to changed_prefs'
+// slot 0, and WinUAE's blkdev_vsync takes it (the old disc out at once, the new one in three
+// seconds later). media_get reports what the running machine has, so a disc just put in shows
+// once it is in.
+
+PkcStatus pkl_cd_insert(const char* path)
+{
+    const std::string p = generic(path);
+    if (p.empty() || p.size() >= sizeof(changed_prefs.cdslots[0].name)) {
+        return pkl_fail(PKC_E_ARGUMENT, "media_insert: the core refused the image path");
+    }
+    snprintf(changed_prefs.cdslots[0].name, sizeof(changed_prefs.cdslots[0].name), "%s",
+             p.c_str());
+    changed_prefs.cdslots[0].inuse = true;
+    set_config_changed();
+    return PKC_OK;
+}
+
+PkcStatus pkl_cd_eject(void)
+{
+    changed_prefs.cdslots[0].name[0] = 0;
+    changed_prefs.cdslots[0].inuse = false;
+    set_config_changed();
+    return PKC_OK;
+}
+
+PkcStatus pkl_cd_get(PkcMediaInfo* info)
+{
+    info->slot_present = 1;
+    snprintf(info->path, sizeof(info->path), "%s", currprefs.cdslots[0].name);
+    info->present = info->path[0] ? 1 : 0;
+    if (gui_data.cd > 0) {
+        info->flags |= PKC_MEDIA_ACTIVITY;
+    }
+    return PKC_OK;
+}
+
 // The protection the host asked for, drive by drive (-1: none asked, the disk's own). WinUAE's
 // reset puts every disk back unprotected (disk.cpp, reset_drive), the power-on reset included,
 // so a floppy<n>wp= line alone is gone before the first frame ends: the frame-end hook holds it.

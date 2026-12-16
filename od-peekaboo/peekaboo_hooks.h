@@ -25,4 +25,20 @@ void peekaboo_hook_state_restored(void);
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)
 
+#ifdef __cplusplus
+/* A scope hook: one line that holds a lock (or anything else) until the end of the block it is
+ * in. zfile_list: zfile.cpp keeps its open files in one unlocked list (zlist); the services
+ * (od-peekaboo/services.cpp) open files on the host's threads while the emulator thread opens its
+ * own, so the list's changes take this lock (zfile_create, zfile_fclose; recursive). */
+struct PeekabooScope_zfile_list
+{
+    PeekabooScope_zfile_list();
+    ~PeekabooScope_zfile_list();
+    PeekabooScope_zfile_list(const PeekabooScope_zfile_list&) = delete;
+    PeekabooScope_zfile_list& operator=(const PeekabooScope_zfile_list&) = delete;
+};
+#endif
+
+#define PEEKABOO_HOOK_SCOPE(name) PeekabooScope_##name peekaboo_scope_##name
+
 #endif /* PEEKABOO_HOOKS_H */
