@@ -39,7 +39,7 @@ extern "C" {
 #endif
 
 #define PKC_ABI_MAJOR 0
-#define PKC_ABI_MINOR 4
+#define PKC_ABI_MINOR 5
 
 #if defined(PKC_BUILDING_CORE)
 #if defined(_WIN32)
@@ -66,6 +66,7 @@ enum {
     PKC_E_INTERNAL = 6,
     PKC_E_BUFFER = 7,    /* the buffer is too small; `needed` says how big it must be */
     PKC_E_NOT_FOUND = 8, /* no such id, slot or record */
+    PKC_E_PARSE = 9,     /* text that doesn't parse (assemble; ABI 0.5) */
 };
 
 /* ---- What the host gives the core ------------------------------------------------------------ */
@@ -106,6 +107,15 @@ enum {
     PKC_CAP_HOST_PORTS = 1u << 13,
     /* peekaboo.midi.out and peekaboo.midi.in in apply_config (ABI 0.4) */
     PKC_CAP_MIDI = 1u << 14,
+    /* run's PKC_RUN_STEP_OVER resumes over the stop of the core's own debugger (ABI 0.5) */
+    PKC_CAP_STEP_OVER = 1u << 15,
+    /* The services this library has, said up front; a service needs no PkcCore to be called, and
+     * one the library lacks answers PKC_E_UNSUPPORTED (ABI 0.5). */
+    PKC_CAP_IDENTIFY_ROM = 1u << 16,
+    PKC_CAP_EXTRACT_ARCHIVE = 1u << 17,
+    PKC_CAP_WHDLOAD = 1u << 18,
+    /* clipboard_put / clipboard_get take PKC_CLIP_IFF as well as text (ABI 0.5) */
+    PKC_CAP_CLIPBOARD_IFF = 1u << 19,
 };
 
 /* Hardware the core can build, for options the host offers only when the core has them. */
@@ -421,7 +431,7 @@ typedef struct PkcMediaInfo
 enum {
     PKC_SPACE_CPU = 0,    /* the 32-bit address space as the CPU sees it */
     PKC_SPACE_CUSTOM = 1, /* custom registers, offset 0x000-0x1FE */
-    PKC_SPACE_CIA = 2,    /* CIA-A at 0x000-0x0FF, CIA-B at 0x100-0x1FF, register per byte */
+    PKC_SPACE_CIA = 2,    /* offset = chip * 0x100 + register: CIA-A 0x000-0x00F, CIA-B 0x100- */
 };
 
 enum {
@@ -472,7 +482,7 @@ enum {
     PKC_SNAP_FILESYSTEM_UNITS = 24,   /* int32_t[]: the units with an active filesystem */
     PKC_SNAP_HOSTIO = 25,             /* bytes, the core's layout: serial/parallel/MIDI status */
     PKC_SNAP_CLIPBOARD = 26,          /* PkcClipboardState */
-    PKC_SNAP_FAULT_LAST = 27,         /* uint32_t: the last bus fault's address */
+    PKC_SNAP_FAULT_LAST = 27,         /* uint32_t[4]: last bus fault's address, PC, kind; count */
     PKC_SNAP_FRAME_TIMING_SITES = 28, /* PkcFrameTimingSite[] */
     PKC_SNAP_GUEST_DEBUG_NAME = 29,   /* char[]: index = slot, + 0x100 for a counter's name */
 };
@@ -659,6 +669,15 @@ typedef struct PkcStopHit
     uint16_t copper_ir0, copper_ir1;
     uint32_t entry;         /* boot block entry */
     uint8_t disk_event[64]; /* PKC_COND_DISK: the event record, the core's layout */
+    /* ABI 0.5: a watchpoint of the core's own debugger (a watch slot debug_command set, not a
+     * condition) that stopped the last run in which that debugger stopped (PkcStop::debug_break):
+     * watch_valid 1 if one did. The access: the instruction's PC, the address, the value,
+     * watch_access PKC_ACCESS_READ / WRITE / EXEC, the width in bytes, the custom register
+     * (0xFFFFFFFF none), and who made it in the core's own terms, as PKC_STREAM_MEMWATCH's
+     * records carry it (PuAE: MW_MASK_*). */
+    uint32_t watch_valid;
+    uint32_t watch_pc, watch_addr, watch_value;
+    uint32_t watch_access, watch_width, watch_reg, watch_source;
 } PkcStopHit;
 
 typedef struct PkcDebugGate
@@ -997,13 +1016,19 @@ enum {
     PKC_KNOB_FORCE_BOOT_ROM = 13,
     PKC_KNOB_RTC_FIXED = 14,       /* seconds since 1970; 0 = the host clock */
     PKC_KNOB_GUEST_DEBUG_ARG = 15, /* index = argument register */
-    PKC_KNOB_PROTECT = 16,         /* block: PkcProtect[]; get = how many */
-    PKC_KNOB_FAULT_BUS = 17,       /* block: the core's rule layout */
-    PKC_KNOB_FAULT_DISK = 18,      /* block: the core's rule layout; value = seed */
+    PKC_KNOB_PROTECT = 16,         /* block: PkcProtect[], empty = none; get = how many */
+    /* block: the bus fault rules, the core's layout (F13); get_block = the rules with their hits */
+    PKC_KNOB_FAULT_BUS = 17,
+    /* block (ABI 0.5): a uint64_t seed, then the disk fault rules in the core's layout (F10,
+     * F13); get_block = the seed last set and the rules with their hits */
+    PKC_KNOB_FAULT_DISK = 18,
     PKC_KNOB_CLIPBOARD_SHARING = 19,
     PKC_KNOB_REV_RING = 20,  /* reverse execution: the PC ring on/off */
     PKC_KNOB_REV_QUIET = 21, /* reverse execution: no side effects while replaying */
     PKC_KNOB_REV_WLOG = 22,  /* block: PkcAddrRange, the write log's window */
+    /* block (ABI 0.5): PkcWatchExt, index = a watch slot of the core's own debugger (made with
+     * debug_command): what its commands can't express. Making the slot again clears it. */
+    PKC_KNOB_WATCH_EXT = 23,
 };
 
 typedef struct PkcLineRange
@@ -1018,6 +1043,23 @@ typedef struct PkcAddrRange
     uint32_t size;
     uint32_t lo, hi;
 } PkcAddrRange;
+
+/* PKC_KNOB_WATCH_EXT, judged against each access the watch slot catches (ABI 0.5). */
+enum {
+    PKC_WATCH_VALUE = 1u << 0,     /* (the access's value & value_mask) == (value & value_mask) */
+    PKC_WATCH_OLD = 1u << 1,       /* the same of the value a write replaces, with old_value */
+    PKC_WATCH_WIDTH = 1u << 2,     /* the access is `width` bytes: 1, 2 or 4 */
+    PKC_WATCH_ADDR_MASK = 1u << 3, /* some byte: (a & addr_mask) == (addr_compare & addr_mask) */
+};
+
+typedef struct PkcWatchExt
+{
+    uint32_t size;
+    uint32_t flags; /* PKC_WATCH_*; 0 = none */
+    uint32_t value, old_value, value_mask;
+    uint32_t addr_mask, addr_compare;
+    uint32_t width;
+} PkcWatchExt;
 
 enum { PKC_PROTECT_IGNORE = 0, PKC_PROTECT_SET = 1 };
 
@@ -1036,6 +1078,9 @@ enum {
     PKC_ACTION_FREEZE = 1,                /* the cartridge's freeze button */
     PKC_ACTION_DRIVE_BRIDGE_SHUTDOWN = 2, /* close every live drive now, not at destroy */
     PKC_ACTION_CLEAR_DEBUG_RESOURCES = 3,
+    /* Drop a trace the core's debugger was given (a step's run to a target) and is no longer
+     * wanted: only its stop ends one otherwise. Breakpoints stay (ABI 0.5). */
+    PKC_ACTION_CANCEL_TRACE = 4,
 };
 
 /* ---- Clipboard ------------------------------------------------------------------------------- */
@@ -1118,7 +1163,10 @@ typedef struct PkcApi
     PkcStatus (*media_eject)(PkcCore* core, uint32_t slot);
     PkcStatus (*media_get)(PkcCore* core, uint32_t slot, PkcMediaInfo* info);
     PkcStatus (*media_set_flags)(PkcCore* core, uint32_t slot, uint32_t flags);
-    /* The raw MFM of one track as the drive would read it. */
+    /* One floppy track's sectors, decoded, as an ADF stores them (ABI 0.5): 512 x 11 bytes on a
+     * DD disk, 512 x 22 on an HD one. track = cylinder * 2 + side. *needed is the track's size,
+     * set with PKC_E_BUFFER too (buf may be NULL and cap 0 to ask for it). A drive with no image
+     * (empty, or a live drive) or a track the image doesn't have: PKC_E_NOT_FOUND. */
     PkcStatus (*media_read_track)(PkcCore* core, uint32_t slot, uint32_t track, void* buf,
                                   size_t cap, size_t* needed);
 
@@ -1132,6 +1180,8 @@ typedef struct PkcApi
        change; a register it can't read that way is PKC_E_NOT_FOUND. */
     PkcStatus (*read_memory)(PkcCore* core, uint32_t space, uint32_t addr, void* buf, size_t len,
                              uint32_t flags);
+    /* Writes as the CPU would (custom registers: whole words, a register's write handler runs;
+     * the CIAs: a byte per register). flags 0 or PKC_MEM_BUS. */
     PkcStatus (*write_memory)(PkcCore* core, uint32_t space, uint32_t addr, const void* buf,
                               size_t len, uint32_t flags);
     PkcStatus (*get_snapshot)(PkcCore* core, uint32_t kind, uint32_t index, void* rec, size_t cap,
@@ -1139,6 +1189,10 @@ typedef struct PkcApi
     PkcStatus (*set_register)(PkcCore* core, uint32_t kind, uint32_t reg, uint32_t value);
     PkcStatus (*disassemble)(PkcCore* core, uint32_t addr, uint32_t count, PkcDisasmLine* lines,
                              uint32_t* written);
+    /* One line of 68k source, assembled as at addr, into its opcode words (values, not bytes);
+     * *count = how many (ABI 0.5). A line that doesn't parse: PKC_E_PARSE. One too long to take:
+     * PKC_E_ARGUMENT. Words that don't fit cap: PKC_E_BUFFER, nothing written, and *count = how
+     * many it takes. */
     PkcStatus (*assemble)(PkcCore* core, uint32_t addr, const char* text, uint16_t* words,
                           size_t cap, size_t* count);
     /* WinUAE's debugger console: one command, its output, cut to fit cap (a NUL included);
@@ -1191,7 +1245,12 @@ typedef struct PkcApi
                                 size_t cap, size_t* needed);
 
     /* ---- Reverse execution. Stopping at an icount is PKC_COND_ICOUNT; the write log is
-     * PKC_STREAM_REV_WRITES; the ring and quiet mode are knobs. */
+     * PKC_STREAM_REV_WRITES; the ring and quiet mode are knobs. A position is how many
+     * instructions the CPU has run; a save state doesn't carry it (rev_set_icount puts it back).
+     * rev_ring_pc: the PC the instruction at `position` started at, PKC_E_NOT_FOUND when the
+     * ring no longer holds it. rev_ring_find: the newest position below `from`, down to `low`,
+     * whose PC is one of pcs[]; PKC_E_NOT_FOUND when there is none, with *found the oldest
+     * position the ring still covered (ABI 0.5). */
     PkcStatus (*rev_get_icount)(PkcCore* core, uint64_t* icount);
     PkcStatus (*rev_set_icount)(PkcCore* core, uint64_t icount);
     PkcStatus (*rev_ring_pc)(PkcCore* core, uint64_t position, uint32_t* pc);
@@ -1201,19 +1260,30 @@ typedef struct PkcApi
     /* ---- Machine actions */
     PkcStatus (*action)(PkcCore* core, uint32_t kind, const void* arg, size_t len);
 
-    /* ---- Clipboard: the host's clipboard offered to the guest, and the guest's read back */
+    /* ---- Clipboard: the host's clipboard offered to the guest, and the guest's read back
+     * (PKC_CAP_CLIPBOARD; pictures PKC_CAP_CLIPBOARD_IFF). PKC_CLIP_TEXT is ISO-8859-1 with LF
+     * or CRLF line ends, no NUL; PKC_CLIP_IFF a whole FORM. A put before the guest's half is up
+     * waits for it; one while an earlier clip is still on its way is PKC_E_STATE (try again).
+     * A FORM that isn't one is PKC_E_ARGUMENT. clipboard_get gives the guest's last clip of that
+     * kind: PKC_E_NOT_FOUND when there is none or its last clip is the other kind. The counts
+     * and the guest's kind are PKC_SNAP_CLIPBOARD. (ABI 0.5) */
     PkcStatus (*clipboard_put)(PkcCore* core, uint32_t kind, const void* data, size_t len);
     PkcStatus (*clipboard_get)(PkcCore* core, uint32_t kind, void* buf, size_t cap, size_t* needed);
 
     /* ---- CPU test mode: the host borrows the CPU and memory to run single instructions.
-     * `state` is the core's layout (core-api.md); between begin and end no run() is allowed. */
+     * `state` is the core's layout (core-api.md); between begin and end no run() is allowed
+     * (PKC_E_STATE). cputest_begin: PKC_E_UNSUPPORTED when this machine's CPU can't be tested
+     * that way. cputest_run: PKC_E_STATE outside begin and end. (ABI 0.5) */
     PkcStatus (*cputest_begin)(PkcCore* core);
     PkcStatus (*cputest_run)(PkcCore* core, void* state, size_t state_size, const uint32_t* ram,
                              size_t ram_count, const uint32_t* read_addrs, uint8_t* read_out,
                              size_t read_count);
     PkcStatus (*cputest_end)(PkcCore* core);
 
-    /* ---- Services */
+    /* ---- Services. identify_rom: PKC_E_NOT_FOUND when the file isn't in the ROM database,
+     * PKC_E_IO when it can't be read as a ROM; `info` is filled in as far as it got either way.
+     * extract_archive (.zip, .7z) and whdload_prepare: PKC_E_IO when they fail; the result's
+     * folders are filled in either way. (ABI 0.5) */
     PkcStatus (*identify_rom)(const char* path, const char* key_dir, PkcRomInfo* info);
     PkcStatus (*extract_archive)(const char* archive, const char* dest_dir);
     PkcStatus (*whdload_prepare)(const PkcWhdloadRequest* request, PkcWhdloadResult* result);
