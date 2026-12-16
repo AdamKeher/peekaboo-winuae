@@ -34,6 +34,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <vector>
 
 // disk.cpp's accessor block (PEEKABOO_CORE).
 bool peekaboo_disk_write_protected(int num);
@@ -91,7 +92,53 @@ bool fitted(int n)
     return currprefs.floppyslots[n].dfxtype >= 0;
 }
 
+// F27: what each drive was given, by path and by content. The host writes every disk for a drive
+// to one temp file, so the path alone can't tell the document it booted (mounted again after
+// configure: protection only) from a new disk written over it (a disk change). Recorded at the
+// first stop for the configuration's disks, and at each insert, eject and re-insert; forgotten
+// at a restore (the state's disks) and at destroy. Host thread at inserts, emulator thread at
+// stops: the handover orders them.
+struct Mounted
+{
+    bool known = false;
+    std::string path;
+    uint64_t hash = 0;
+};
+Mounted g_mounted[kDrives];
+
+// FNV-1a over the file; 0 for a file that can't be read.
+uint64_t file_hash(const std::string& path)
+{
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        return 0;
+    }
+    uint64_t h = 0xcbf29ce484222325ull;
+    std::vector<unsigned char> buf(65536);
+    for (size_t got; (got = fread(buf.data(), 1, buf.size(), f)) > 0;) {
+        for (size_t i = 0; i < got; i++) {
+            h = (h ^ buf[i]) * 0x100000001b3ull;
+        }
+    }
+    fclose(f);
+    return h;
+}
+
+void remember(int n, const std::string& path)
+{
+    g_mounted[n].known = true;
+    g_mounted[n].path = path;
+    g_mounted[n].hash = path.empty() ? 0 : file_hash(path);
+}
+
 } // namespace
+
+void pkl_media_forget(void)
+{
+    for (Mounted& m : g_mounted) {
+        m = Mounted{};
+    }
+}
 
 void pkl_drive_refresh(void)
 {
@@ -102,6 +149,13 @@ void pkl_drive_refresh(void)
     }
     led[PKC_LED_HD] = gui_data.hd > 0 ? gui_data.hd : 0;
     led[PKC_LED_CD] = gui_data.cd > 0 ? 1 : 0;
+
+    // F27: the configuration's disks, as the machine first had them.
+    for (int n = 0; n < kDrives; n++) {
+        if (!g_mounted[n].known && fitted(n)) {
+            remember(n, currprefs.floppyslots[n].df);
+        }
+    }
 
     std::lock_guard<std::mutex> lock(g_state_mutex);
     for (int i = 0; i < 7; i++) {
@@ -151,6 +205,7 @@ void pkl_drive_clear(void)
     }
     g_events.clear();
     g_seen = Seen{};
+    pkl_media_forget();
 }
 
 size_t pkl_poll_events(PkcEvent* out, size_t cap)
@@ -199,6 +254,7 @@ PkcStatus pkl_media_insert(int n, const char* path, uint32_t flags)
         }
         disk_eject(n);
         disk_insert(n, current.c_str(), wp);
+        remember(n, current); // the file as it goes back in, the guest's writes with it
         return PKC_OK;
     }
     const std::string p = generic(path);
@@ -207,11 +263,18 @@ PkcStatus pkl_media_insert(int n, const char* path, uint32_t flags)
     }
     pkl_media_want_protection(n, wp ? 1 : 0);
     if (p == currprefs.floppyslots[n].df) {
-        // The same image (the host mounts the document it booted): only the protection.
-        peekaboo_disk_force_write_protect(n, wp);
-        return PKC_OK;
+        // The same file. The same bytes as the drive was given (the host mounts the document it
+        // booted) change only the protection; other bytes are another disk written over the
+        // file (F27): out, then in, as a re-insert, so the guest sees the disk change.
+        const Mounted& was = g_mounted[n];
+        if (!was.known || (was.path == p && was.hash == file_hash(p))) {
+            peekaboo_disk_force_write_protect(n, wp);
+            return PKC_OK;
+        }
+        disk_eject(n);
     }
     disk_insert(n, p.c_str(), wp);
+    remember(n, p);
     return PKC_OK;
 }
 
@@ -221,6 +284,7 @@ PkcStatus pkl_media_eject(int n)
         return pkl_fail(PKC_E_STATE, "media_eject: the drive isn't fitted");
     }
     disk_eject(n);
+    remember(n, std::string{});
     return PKC_OK;
 }
 

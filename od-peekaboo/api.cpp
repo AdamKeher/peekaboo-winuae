@@ -1941,6 +1941,7 @@ void peekaboo_hook_state_restored(void)
     // The capture held is of the timeline left behind; the next is taken once the tracer is back.
     g_capture.clear();
     g_frame_start = PkcFrameStart{};
+    pkl_media_forget();
     {
         std::lock_guard<std::mutex> lock(g_audio_mutex);
         g_audio.clear();

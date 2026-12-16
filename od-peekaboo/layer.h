@@ -61,6 +61,9 @@ PkcStatus pkl_media_set_flags(int drive, uint32_t flags);
  * every disk back unprotected. Any thread; the hold runs on the emulator thread. */
 void pkl_media_want_protection(int drive, int wanted);
 void pkl_media_hold_protection(void);
+/* F27: forget what each drive was given (a restore brings the state's disks); the next stop
+ * records them again. */
+void pkl_media_forget(void);
 
 /* state.cpp: savestates (the host owns the machine). The bound is fixed for a configuration;
  * capture takes WinUAE's stream to memory, without PIC0 and what follows the first END. */
