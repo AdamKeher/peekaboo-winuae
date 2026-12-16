@@ -10670,3 +10670,14 @@ void inputdevice_draco_key(int kc)
 	}
 #endif
 }
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo (od-peekaboo/api.cpp): whether Amiga port `port` holds a CD32 pad. WinUAE turns the
+   pad on at the first CD32 button event it is sent (check_enable) and off only when it rescans
+   its input mappings; the host says which it is (peekaboo.port.<n>.device). */
+void peekaboo_inputdevice_set_cd32_pad(int port, int on)
+{
+	if (port >= 0 && port < NORMAL_JPORTS)
+		cd32_pad_enabled[port] = on ? 1 : 0;
+}
+#endif

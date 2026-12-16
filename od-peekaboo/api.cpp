@@ -236,6 +236,12 @@ struct PortHeld
 PortHeld g_port[2];
 bool g_input_resend = true; // send every port's state at the next run (a new machine, a reset)
 
+// What is in Amiga ports 0 and 1 (peekaboo.port.<n>.device), under g_input_mutex. `None` in the
+// mouse port is the mouse alone; a joystick there is an injected one. Kept across configure:
+// the host says it once, when it loads the core.
+enum class PortDevice { None, Joystick, Cd32 };
+PortDevice g_port_device[2] = {PortDevice::None, PortDevice::Joystick};
+
 // What WinUAE was last told, port by port (emulator thread). Only changes are sent: a joystick
 // axis event marks the port's mouse motion as "held" in WinUAE (mouse_deltanoreset), so sending
 // an idle stick each frame would keep a mouse on the same port from settling.
@@ -266,6 +272,12 @@ const ButtonEvent kButtons[] = {
 
 // A port's PKC_JOY_* and PKC_MOUSE_* as WinUAE's buttons. The CD32 pad reads red and blue from
 // the first two buttons as well as its own (inputdevice.cpp), so both are sent.
+} // namespace
+
+void peekaboo_inputdevice_set_cd32_pad(int port, int on); // inputdevice.cpp's accessor block
+
+namespace {
+
 uint32_t port_buttons(const PortHeld& held)
 {
     const uint32_t j = held.joy;
@@ -308,12 +320,14 @@ void apply_input(void)
 {
     std::vector<PkcInput> events;
     PortHeld port[2];
+    PortDevice device[2];
     bool resend;
     {
         std::lock_guard<std::mutex> lock(g_input_mutex);
         events.swap(g_input);
         for (int p = 0; p < 2; p++) {
             port[p] = g_port[p];
+            device[p] = g_port_device[p];
             // The core takes all the motion it is given (the host keeps none back).
             g_port[p].dx = g_port[p].dy = 0;
         }
@@ -326,7 +340,14 @@ void apply_input(void)
         }
     }
     for (int p = 0; p < 2; p++) {
-        const PortHeld& held = port[p];
+        PortHeld& held = port[p];
+        // A port with no joystick in it takes none of the joystick's state (the mouse's buttons
+        // still), and only a CD32 pad is sent the CD32 buttons: one CD32 event turns WinUAE's pad
+        // on for the port, which floats the third button line (no middle mouse button).
+        if (device[p] == PortDevice::None) {
+            held.joy = 0;
+        }
+        const uint32_t mask = device[p] == PortDevice::Cd32 ? 0x3FFu : 0x7u;
         // Mouse motion, relative (max 0: added to what WinUAE has not moved yet).
         if (held.dx) {
             send_input_event(p ? INPUTEVENT_MOUSE2_HORIZ : INPUTEVENT_MOUSE1_HORIZ, held.dx, 0, 0);
@@ -349,14 +370,17 @@ void apply_input(void)
             }
             sent.dirs = dirs;
         }
-        const uint32_t buttons = port_buttons(held);
-        const uint32_t changed = resend ? 0x3FFu : (buttons ^ sent.buttons);
+        const uint32_t buttons = port_buttons(held) & mask;
+        const uint32_t changed = (resend ? mask : 0u) | (buttons ^ sent.buttons);
         for (size_t b = 0; b < sizeof kButtons / sizeof kButtons[0]; b++) {
             if (changed & (1u << b)) {
                 send_input_event(kButtons[b].ev[p], (buttons >> b) & 1u, 1, 0);
             }
         }
         sent.buttons = buttons;
+        // Releasing a CD32 button (a pad taken out) turned the pad on again; and WinUAE turns it
+        // off when it rescans its mappings (a reset). The port says which, each run.
+        peekaboo_inputdevice_set_cd32_pad(p, device[p] == PortDevice::Cd32);
     }
 }
 
@@ -555,6 +579,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.media_mask = 0xFu;
     out.flags |= PKC_CAP_MEDIA_FLAGS;
     out.flags |= PKC_CAP_STATE;
+    out.flags |= PKC_CAP_DRIVE_TYPES; // peekaboo.drive.<n>.type in apply_config
     out.knob_mask = uint64_t(1) << PKC_KNOB_STATE_CAPTURE;
     out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
                      (1u << PKC_EVENT_DRIVE_MOTOR) | (1u << PKC_EVENT_DRIVE_WRITE);
@@ -967,7 +992,6 @@ PkcStatus unsupported(const char* what)
     return fail(PKC_E_UNSUPPORTED, std::string(what) + ": not implemented yet");
 }
 
-PkcStatus api_apply_config(PkcCore*, const char*, PkcApplyResult*) { return unsupported("apply_config"); }
 PkcStatus api_get_config(PkcCore*, uint32_t, char*, size_t, size_t*) { return unsupported("get_config"); }
 PkcStatus api_redraw(PkcCore*) { return unsupported("redraw"); }
 // The machine as the host owns it: none yet (configured, not run: the file is still to be read),
@@ -983,6 +1007,227 @@ Machine machine_kind(void)
         return Machine::None;
     }
     return g_started ? Machine::Running : Machine::Pending;
+}
+
+// ---- apply_config -------------------------------------------------------------------------------
+
+// One line of apply_config's text, checked before any is applied.
+struct ApplyLine
+{
+    enum Kind { Plain, Port, DriveType } kind = Plain;
+    std::string line;  // as given, for messages and the configuration
+    std::string key;   // Plain: WinUAE's key
+    std::string value; // Plain: its value
+    int n = 0;         // Port, DriveType: the port or the drive
+    PortDevice device = PortDevice::None;
+    int type = 0; // DriveType: -1 none, 0-2 floppy<n>type
+};
+
+std::vector<std::string> g_apply_unknown; // plain keys WinUAE didn't take, logged once each
+
+PkcStatus parse_apply_line(const std::string& raw, int line_no, ApplyLine& out)
+{
+    std::string line = raw;
+    while (!line.empty() && isspace((unsigned char)line.back())) {
+        line.pop_back();
+    }
+    size_t k = 0;
+    while (k < line.size() && isspace((unsigned char)line[k])) {
+        k++;
+    }
+    line = line.substr(k);
+    out.line = line;
+    const size_t eq = line.find('=');
+    std::string key = line.substr(0, eq);
+    while (!key.empty() && isspace((unsigned char)key.back())) {
+        key.pop_back();
+    }
+    std::string value = eq == std::string::npos ? std::string() : line.substr(eq + 1);
+    while (!value.empty() && isspace((unsigned char)value.front())) {
+        value.erase(value.begin());
+    }
+    const std::string where = "apply_config: line " + std::to_string(line_no) + " '" + line + "'";
+    if (key.compare(0, 9, "peekaboo.") != 0) {
+        if (key.empty() || eq == std::string::npos) {
+            return fail(PKC_E_CONFIG, where + ": not a key=value line");
+        }
+        out.kind = ApplyLine::Plain;
+        out.key = key;
+        out.value = value;
+        return PKC_OK;
+    }
+    int n = -1;
+    char field[32] = {};
+    if (sscanf(key.c_str(), "peekaboo.port.%d.%31s", &n, field) == 2 && n >= 0 && n < 2 &&
+        std::string(field) == "device") {
+        out.kind = ApplyLine::Port;
+        out.n = n;
+        if (value == "none") {
+            out.device = PortDevice::None;
+        } else if (value == "joystick") {
+            out.device = PortDevice::Joystick;
+        } else if (value == "cd32") {
+            out.device = PortDevice::Cd32;
+        } else if (value == "analog" || value == "lightpen" || value == "lightgun") {
+            return fail(PKC_E_UNSUPPORTED, where + ": this core has no " + value + " yet");
+        } else {
+            return fail(PKC_E_CONFIG, where + ": not a port device");
+        }
+        return PKC_OK;
+    }
+    if (sscanf(key.c_str(), "peekaboo.drive.%d.%31s", &n, field) == 2 && n >= 0 && n < 4) {
+        const std::string f = field;
+        char* tail = nullptr;
+        const long t = strtol(value.c_str(), &tail, 10);
+        if (f == "type" && !value.empty() && tail && *tail == 0 && t >= -1 && t <= 2) {
+            out.kind = ApplyLine::DriveType;
+            out.n = n;
+            out.type = int(t);
+            return PKC_OK;
+        }
+        if (f == "enabled" && (value == "0" || value == "1")) {
+            out.kind = ApplyLine::DriveType;
+            out.n = n;
+            // Enabled without a type is a 3.5" DD drive, as configure has it.
+            out.type = value == "1" ? std::max(0, int(currprefs.floppyslots[n].dfxtype)) : -1;
+            return PKC_OK;
+        }
+    }
+    return fail(PKC_E_CONFIG, where + ": not a key this core takes");
+}
+
+// The memory, the ROM and the chipset: WinUAE builds them at a hard reset, not live.
+bool needs_reset(void)
+{
+    const uae_prefs& c = currprefs;
+    const uae_prefs& n = changed_prefs;
+    if (c.chipmem.size != n.chipmem.size || c.bogomem.size != n.bogomem.size ||
+        c.mbresmem_low.size != n.mbresmem_low.size ||
+        c.mbresmem_high.size != n.mbresmem_high.size || c.chipset_mask != n.chipset_mask ||
+        strcmp(c.romfile, n.romfile) != 0 || strcmp(c.romextfile, n.romextfile) != 0) {
+        return true;
+    }
+    for (int i = 0; i < MAX_RAM_BOARDS; i++) {
+        if (c.fastmem[i].size != n.fastmem[i].size || c.z3fastmem[i].size != n.z3fastmem[i].size) {
+            return true;
+        }
+    }
+    return false;
+}
+
+PkcStatus api_apply_config(PkcCore* core, const char* uae_lines, PkcApplyResult* result)
+{
+    if (PkcStatus s = check(core, "apply_config"); s != PKC_OK) {
+        return s;
+    }
+    if (!uae_lines) {
+        return fail(PKC_E_ARGUMENT, "apply_config: no text");
+    }
+    if (result && result->size >= sizeof(PkcApplyResult)) {
+        result->flags = 0;
+    }
+    // Every line is checked before any is applied: a refused line changes nothing.
+    std::vector<ApplyLine> lines;
+    int line_no = 0;
+    for (const char* p = uae_lines; *p;) {
+        const char* end = strchr(p, '\n');
+        const std::string raw = end ? std::string(p, size_t(end - p)) : std::string(p);
+        p = end ? end + 1 : p + raw.size();
+        line_no++;
+        size_t k = 0;
+        while (k < raw.size() && isspace((unsigned char)raw[k])) {
+            k++;
+        }
+        if (k == raw.size() || raw[k] == ';' || raw[k] == '#') {
+            continue;
+        }
+        ApplyLine line;
+        if (PkcStatus s = parse_apply_line(raw, line_no, line); s != PKC_OK) {
+            return s;
+        }
+        lines.push_back(std::move(line));
+    }
+    bool plain = false;
+    bool drives = false;
+    for (const ApplyLine& line : lines) {
+        if (line.kind != ApplyLine::Port) {
+            if (line.kind == ApplyLine::Plain) {
+                plain = true;
+            } else {
+                drives = true;
+            }
+        }
+    }
+    // The port devices are the host's, whatever the machine; the rest needs one.
+    const Machine machine = machine_kind();
+    if ((plain || drives) && machine == Machine::None) {
+        return fail(PKC_E_STATE, "apply_config: no machine; configure one first");
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_input_mutex);
+        for (const ApplyLine& line : lines) {
+            if (line.kind == ApplyLine::Port) {
+                g_port_device[line.n] = line.device;
+            }
+        }
+    }
+    if (!plain && !drives) {
+        return PKC_OK;
+    }
+    if (machine == Machine::Pending) {
+        // WinUAE reads the configuration when its thread starts: the lines go after the
+        // host's, so they win.
+        g_config_head += "; Peekaboo's core: apply_config before the first run\n";
+        int fitted = -1;
+        for (const ApplyLine& line : lines) {
+            if (line.kind == ApplyLine::Plain) {
+                g_config_head += line.key + "=" + line.value + "\n";
+            } else if (line.kind == ApplyLine::DriveType) {
+                g_config_head += "floppy" + std::to_string(line.n) + "type=" +
+                                 std::to_string(line.type) + "\n";
+                g_drive_fitted[line.n] = line.type >= 0 ? 1 : 0;
+                fitted = 0;
+            }
+        }
+        if (fitted == 0) {
+            for (int n = 0; n < 4; n++) {
+                if (g_drive_fitted[n] > 0) {
+                    fitted = n + 1;
+                }
+            }
+            g_config_head += "nr_floppies=" + std::to_string(std::max(fitted, 1)) + "\n";
+        }
+        return write_config();
+    }
+    // A running machine, stopped: WinUAE takes changed_prefs at the next frame end, as its own
+    // settings window does (check_prefs_changed_*, DISK_vsync for the drives).
+    for (const ApplyLine& line : lines) {
+        if (line.kind == ApplyLine::DriveType) {
+            changed_prefs.floppyslots[line.n].dfxtype = line.type;
+            continue;
+        }
+        if (line.kind != ApplyLine::Plain) {
+            continue;
+        }
+        TCHAR key[CONFIG_BLEN];
+        TCHAR value[CONFIG_BLEN];
+        snprintf(key, sizeof(key), "%s", line.key.c_str());
+        snprintf(value, sizeof(value), "%s", line.value.c_str());
+        if (!cfgfile_parse_option(&changed_prefs, key, value, 0)) {
+            // F21: logged once by name, never refused (WinUAE's keys change between releases).
+            if (std::find(g_apply_unknown.begin(), g_apply_unknown.end(), line.key) ==
+                g_apply_unknown.end()) {
+                g_apply_unknown.push_back(line.key);
+                pkl_logf(PKC_LOG_WARN, "peekaboo_core: WinUAE doesn't take '%s' (ignored)\n",
+                         line.key.c_str());
+            }
+        }
+    }
+    set_config_changed();
+    if (result && result->size >= sizeof(PkcApplyResult) && needs_reset()) {
+        result->flags |= PKC_APPLY_NEEDS_RESET;
+    }
+    return PKC_OK;
 }
 
 PkcStatus floppy_slot(PkcCore* core, uint32_t slot, const char* what)

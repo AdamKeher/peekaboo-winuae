@@ -71,6 +71,7 @@ feature that defines them switched off (`avioutput_requested`, `log_a2065`).
 | --- | --- |
 | `custom.cpp` | `PEEKABOO_HOOK(frame_end)` at the end of `vsync_handler_render()`, and `PEEKABOO_HOOK(frame_start)` in `vsync_do()` before `savestate_check()` (line 0, where WinUAE takes its own savestates), each inside `#ifdef PEEKABOO_CORE` |
 | `newcpu.cpp` | `PEEKABOO_HOOK(state_restored)` in `m68k_go()` after `savestate_restore_final()`, before the CPU runs, inside `#ifdef PEEKABOO_CORE` |
+| `inputdevice.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_inputdevice_set_cd32_pad(port, on)` (WinUAE's `cd32_pad_enabled`, which its first CD32 button event turns on and only a rescan of its mappings turns off) |
 | `savestate.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE`: `peekaboo_savestate_save(hint)`, `save_state()`'s save to a memory zfile (uncompressed, no dialogs) |
 | `od-unix/sysconfig.h` | Win64 (LLP64) sizes; the Windows type and call names od-unix defines for itself are left to the real Windows headers under `_WIN32`; `_istalnum` |
 | `od-generic/fsdb_posix.cpp` | `raw_time()`: no `tm_gmtoff` or `st_mtim` under `_WIN32` |
@@ -110,6 +111,26 @@ The host's text is read line by line (F21):
   (`peekaboo.drive.<n>.bridge` included: a live drive is `apply_config`'s) is refused with
   `PKC_E_CONFIG`, naming the line.
 
+`apply_config()` takes the same text (phase 1 part G). Every line is checked before any is
+applied, so a refused line changes nothing:
+
+- `peekaboo.port.<n>.device` (ports 0 and 1): `none`, `joystick` or `cd32`, at any time, the
+  machine or not, kept across `configure` (the host says it once, when it loads the core). It
+  decides what `push_input`'s port state reaches WinUAE: `none` takes no joystick state (in the
+  mouse port, the mouse alone: the default), and only a `cd32` port is sent the CD32 buttons and
+  has WinUAE's pad on (`peekaboo_inputdevice_set_cd32_pad`, each run). `analog`, `lightpen` and
+  `lightgun` are `PKC_E_UNSUPPORTED` (the fork takes no `PKC_INPUT_ANALOG` or `LIGHTPEN` yet).
+- `peekaboo.drive.<n>.type` and `.enabled` (`PKC_CAP_DRIVE_TYPES`): on a running machine
+  `changed_prefs.floppyslots[n].dfxtype`, which WinUAE takes at the next frame end
+  (`DISK_vsync`); before the first run, `floppy<n>type=` and `nr_floppies=` lines.
+- Plain `.uae` lines: on a running machine `cfgfile_parse_option` on `changed_prefs` and
+  `set_config_changed()`, as WinUAE's settings window does (WinUAE takes what it can live at the
+  next frame end); a key it doesn't take is logged once, by name. `PKC_APPLY_NEEDS_RESET` when
+  the memory, the ROMs or the chipset changed (WinUAE builds those at a hard reset). Before the
+  first run, lines after the host's.
+- Any other `peekaboo.*` key is refused with `PKC_E_CONFIG`; a machine's line with no machine
+  is `PKC_E_STATE`.
+
 ## The version string
 
 `2.0.0-dev+winuae-<UAEMAJOR.UAEMINOR.UAESUBREV>-<commit>`, e.g.
@@ -121,7 +142,7 @@ build (the header changes, and `api.cpp` recompiles, only when the text does).
 
 | File | Calls |
 | --- | --- |
-| `api.cpp` | the table: lifecycle, configuration, run and stop, output, input. Input: keys as edges; the mouse (relative motion, taken whole, through `INPUTEVENT_MOUSE<n>_HORIZ/VERT` with no maximum) and the joysticks (`INPUTEVENT_JOY<n>_*`, the CD32 pad's buttons too) as held state, Amiga numbering, sent to WinUAE only when they change: a joystick axis event marks its port's mouse motion as held (`mouse_deltanoreset`), so an idle stick sent each frame would stall a mouse on the same port. Everything is sent again after `configure` and `reset` |
+| `api.cpp` | the table: lifecycle, configuration, run and stop, output, input. Input: keys as edges; the mouse (relative motion, taken whole, through `INPUTEVENT_MOUSE<n>_HORIZ/VERT` with no maximum) and the joysticks (`INPUTEVENT_JOY<n>_*`, the CD32 pad's buttons too) as held state, Amiga numbering, sent to WinUAE only when they change: a joystick axis event marks its port's mouse motion as held (`mouse_deltanoreset`), so an idle stick sent each frame would stall a mouse on the same port. Everything is sent again after `configure` and `reset`. What each port holds comes from `peekaboo.port.<n>.device` (`apply_config`, below): before it, the stray CD32 button releases each resend made turned WinUAE's CD32 pad on in both ports, which floated the mouse's middle button line |
 | `api.cpp`, the picture | `get_frame` hands over the whole buffer, or with `gfx_filter_autoscale=manual` the part WinUAE's scaler chose from `gfx_center_horizontal/vertical_position/size` (super-hires pixels and half lines, the same at every scale; black past the buffer). The host asks for PuAE's window that way (lores pixel 109 of line 26, 360 lores pixels by 287 lines, at `gfx_resolution` / `gfx_linemode`), and the fork reports where the picture sits: `PkcFrame`'s `window_x`, `window_y`, `pixel_shres`, `line_rows` (ABI 0.7) and `PKC_SNAP_DISPLAY_GEOMETRY` in PuAE's terms (`visible_left_border` and `frame_y_adjust` are the buffer's origin from `get_custom_topedge`, `crop_x`/`crop_y` the crop). `get_av_info` reads the window's size and aspect from the configuration's lines (the host asks before the first frame): 720x287 and 720/574 for PuAE's window. `get_frame` copies only what the caller's `PkcFrame::size` has room for |
 | `media.cpp` | `media_insert` / `eject` / `get` / `set_flags` on DF0-DF3 once the machine runs (`disk_insert`, `disk_eject`; a second insert of the same file only changes its protection; `PKC_MEDIA_REINSERT` takes the disk out and puts it back); `poll_events` (`PKC_EVENT_LED` for power, DF0-DF3 and the hard drive; `DRIVE_TRACK`, `DRIVE_MOTOR`, `DRIVE_WRITE`) and `PKC_SNAP_DRIVE`, from `gui_data` and the drives at each stop. Before the first run `api.cpp` writes `floppy<n>=` / `floppy<n>wp=` lines into the configuration instead (WinUAE reads it when the thread starts). The protection asked for is held at every frame end (`pkl_media_hold_protection`, four compares), because WinUAE's resets, the power-on one included, put each disk back unprotected: a `floppy<n>wp=` line alone is gone before the boot block is read |
 | `state.cpp`, `api.cpp` | `state_size` / `state_save` / `state_load` (`PKC_CAP_STATE`). A state is a header of ours (magic `PKWS`, the frame count, where it was taken), WinUAE's own savestate stream up to its first `END` (the configuration and log after it aren't read by a restore), and the samples Paula has put in the block not yet handed over (not in WinUAE's state, and the next samples follow them), zero-padded to `state_size`: the RAM the configuration fits plus 512 KB and Paula's buffer, fixed once the machine has started (1,769,472 bytes for an A500 with 512+512 KB). A load writes the stream to the image's `.uss`, sets `STATE_DORESTORE`, resets, and hands the machine over until `PEEKABOO_HOOK(state_restored)`; three frame ends without it and the load fails (`restore_state` refused the stream). `PKC_KNOB_STATE_CAPTURE` takes a state at each frame start (`PEEKABOO_HOOK(frame_start)`), served as `PKC_SNAP_FRAME_START_STATE` with `PKC_SNAP_FRAME_START`'s `seq`: the host's `save_state`, frame history and scenarios use it. On a cycle-exact CPU the frame start is mid-instruction, so the capture runs WinUAE's CPU tracer (`set_cpu_tracer`): the state carries the instruction (CPUT) and the restore replays it. **Not exact yet (core-api.md F24)**: the restore lands the beam about two colour clocks behind the CPU (`custom_reset` presets the end of the last line and runs line 0's start again), so a beam-racing program diverges; the frame count, the RAM and the amount of sound come back. A capture costs about 5 ms a frame (the save) plus the tracer |

@@ -290,7 +290,8 @@ static bool check_table(const PkcApi* api, PkcCore* core, const PkcHost* host)
     applied.size = sizeof applied;
     PkcMediaInfo media{};
     media.size = sizeof media;
-    expect("apply_config", api->apply_config(core, "", &applied));
+    // A machine's line (an empty text applies nothing, so it is PKC_OK at any time).
+    expect("apply_config", api->apply_config(core, "cpu_speed=max\n", &applied));
     expect("get_config", api->get_config(core, PKC_CONFIG_EFFECTIVE, buf, sizeof buf, &needed));
     expect("redraw", api->redraw(core));
     expect("media_eject", api->media_eject(core, PKC_MEDIA_DF0));
