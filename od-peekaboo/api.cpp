@@ -36,6 +36,7 @@
 #include "fsdb.h"
 #include "registry.h"
 #include "video.h"
+#include "xwin.h"
 #include "winuae_version.h"
 
 #include "peekaboo_core.h"
@@ -154,59 +155,6 @@ struct CdLine
 } g_cd;
 std::string g_host_floppy[4];  // the host's own floppy<n>= lines, for media_get before a run
 int g_drive_fitted[4] = {1, -1, -1, -1};  // 1 fitted, 0 not, -1 the host didn't say
-
-// The picture the configuration asks for, read from its lines at configure (get_av_info is
-// asked before the first frame): WinUAE's manual crop and scale. 0: the whole buffer.
-struct Window
-{
-    uint32_t width = 0, height = 0;
-    float aspect = 0.0f;
-};
-Window g_window;
-
-Window window_from_config(const std::string& text)
-{
-    std::string autoscale, res = "lores", linemode = "none";
-    int hsize = 0, vsize = 0;
-    size_t start = 0;
-    while (start < text.size()) {
-        size_t end = text.find('\n', start);
-        if (end == std::string::npos) {
-            end = text.size();
-        }
-        const std::string line = text.substr(start, end - start);
-        start = end + 1;
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos) {
-            continue;
-        }
-        const std::string key = line.substr(0, eq);
-        const std::string value = line.substr(eq + 1);
-        if (key == "gfx_filter_autoscale") {
-            autoscale = value;
-        } else if (key == "gfx_resolution") {
-            res = value;
-        } else if (key == "gfx_linemode") {
-            linemode = value;
-        } else if (key == "gfx_center_horizontal_size") {
-            hsize = atoi(value.c_str());
-        } else if (key == "gfx_center_vertical_size") {
-            vsize = atoi(value.c_str());
-        }
-    }
-    Window w;
-    if (autoscale != "manual" || hsize <= 0 || vsize <= 0) {
-        return w;
-    }
-    // Sizes in super-hires pixels and half lines, as WinUAE's getmanualpos() takes them.
-    const int shift = res == "superhires" ? 0 : res == "hires" ? 1 : 2;
-    const int vres = linemode == "none" ? 0 : 1;
-    w.width = uint32_t(hsize >> shift);
-    w.height = uint32_t(vsize >> (1 - vres));
-    // A lores pixel as wide as a line is tall (PuAE's 720/574 for a PAL frame).
-    w.aspect = float(hsize / 2) / float(vsize);
-    return w;
-}
 
 // The run in progress. Written by the host before it hands the machine over, read by the
 // emulator thread while it owns the machine.
@@ -589,7 +537,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.flags |= PKC_CAP_IDENTIFY_ROM | PKC_CAP_EXTRACT_ARCHIVE; // services.cpp
     out.knob_mask = uint64_t(1) << PKC_KNOB_STATE_CAPTURE;
     out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
-                     (1u << PKC_EVENT_DRIVE_MOTOR) | (1u << PKC_EVENT_DRIVE_WRITE);
+                     (1u << PKC_EVENT_DRIVE_MOTOR) | (1u << PKC_EVENT_DRIVE_WRITE) |
+                     (1u << PKC_EVENT_GEOMETRY);
     const size_t n = std::min<size_t>(caps->size ? caps->size : sizeof(PkcCaps), sizeof(PkcCaps));
     memcpy(caps, &out, n);
     caps->size = uint32_t(n);
@@ -636,6 +585,14 @@ PkcStatus translate_config(const char* uae_text, std::string& host_text, std::st
             key.pop_back();
         }
         const std::string value = eq == std::string::npos ? std::string() : line.substr(eq + 1);
+        if (key.compare(0, 17, "peekaboo.picture.") == 0) {
+            std::string error;
+            if (!pkl_picture_option(key, value, error)) {
+                return fail(PKC_E_CONFIG, "configure: line " + std::to_string(line_no) + " '" +
+                                              line + "': " + error);
+            }
+            continue;
+        }
         int n = -1;
         char field[32] = {};
         if (sscanf(key.c_str(), "peekaboo.drive.%d.%31s", &n, field) == 2 && n >= 0 && n < 4) {
@@ -766,6 +723,7 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
         pkl_media_want_protection(n, -1);
     }
     g_cd = CdLine{};
+    pkl_picture_reset();
     if (PkcStatus s = translate_config(uae_text, host_text, drive_text); s != PKC_OK) {
         return s;
     }
@@ -808,7 +766,6 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
     text += host_text;
     text += drive_text;
     g_config_head = text;
-    g_window = window_from_config(text);
     g_nominal_fps = nominal_fps(text);
     g_config_path = join(g_save_dir, (std::string(stem) + ".uae").c_str());
     g_state_path = join(g_save_dir, (std::string(stem) + ".uss").c_str());
@@ -943,9 +900,14 @@ PkcStatus api_get_av_info(PkcCore* core, PkcAvInfo* info)
     out.size = sizeof(PkcAvInfo);
     out.fps = (g_started && vblank_hz > 0) ? double(vblank_hz) : g_nominal_fps;
     out.sample_rate = double(g_audio_rate);
-    out.base_width = out.max_width = g_window.width ? g_window.width : g_frame.width;
-    out.base_height = out.max_height = g_window.height ? g_window.height : g_frame.height;
-    out.aspect = g_window.aspect;
+    // PuAE's: the whole canvas (crop comes later, with PKC_EVENT_GEOMETRY) and a lores pixel as
+    // wide as a line is tall, whatever the resolution (720/574 PAL, 720/484 NTSC).
+    int w = 0, h = 0, max_w = 0, max_h = 0;
+    pkl_picture_canvas(g_nominal_fps == kNtscFps, w, h, max_w, max_h, out.aspect);
+    out.base_width = uint32_t(w);
+    out.base_height = uint32_t(h);
+    out.max_width = uint32_t(max_w);
+    out.max_height = uint32_t(max_h);
     *info = out;
     return PKC_OK;
 }
@@ -1058,10 +1020,10 @@ Machine machine_kind(void)
 // One line of apply_config's text, checked before any is applied.
 struct ApplyLine
 {
-    enum Kind { Plain, Port, DriveType } kind = Plain;
+    enum Kind { Plain, Port, DriveType, Picture } kind = Plain;
     std::string line;  // as given, for messages and the configuration
-    std::string key;   // Plain: WinUAE's key
-    std::string value; // Plain: its value
+    std::string key;   // Plain: WinUAE's key; Picture: the peekaboo.picture.* key
+    std::string value; // Plain, Picture: its value
     int n = 0;         // Port, DriveType: the port or the drive
     PortDevice device = PortDevice::None;
     int type = 0; // DriveType: -1 none, 0-2 floppy<n>type
@@ -1091,6 +1053,16 @@ PkcStatus parse_apply_line(const std::string& raw, int line_no, ApplyLine& out)
         value.erase(value.begin());
     }
     const std::string where = "apply_config: line " + std::to_string(line_no) + " '" + line + "'";
+    if (key.compare(0, 17, "peekaboo.picture.") == 0) {
+        std::string error;
+        if (!pkl_picture_option(key, value, error, false)) {
+            return fail(PKC_E_CONFIG, where + ": " + error);
+        }
+        out.kind = ApplyLine::Picture;
+        out.key = key;
+        out.value = value;
+        return PKC_OK;
+    }
     if (key.compare(0, 9, "peekaboo.") != 0) {
         if (key.empty() || eq == std::string::npos) {
             return fail(PKC_E_CONFIG, where + ": not a key=value line");
@@ -1194,7 +1166,7 @@ PkcStatus api_apply_config(PkcCore* core, const char* uae_lines, PkcApplyResult*
     bool plain = false;
     bool drives = false;
     for (const ApplyLine& line : lines) {
-        if (line.kind != ApplyLine::Port) {
+        if (line.kind != ApplyLine::Port && line.kind != ApplyLine::Picture) {
             if (line.kind == ApplyLine::Plain) {
                 plain = true;
             } else {
@@ -1213,6 +1185,13 @@ PkcStatus api_apply_config(PkcCore* core, const char* uae_lines, PkcApplyResult*
             if (line.kind == ApplyLine::Port) {
                 g_port_device[line.n] = line.device;
             }
+        }
+    }
+    // The picture (peekaboo.picture.*) is the core's own, read as each frame is shown.
+    for (const ApplyLine& line : lines) {
+        if (line.kind == ApplyLine::Picture) {
+            std::string error;
+            pkl_picture_option(line.key, line.value, error);
         }
     }
     if (!plain && !drives) {
@@ -1879,63 +1858,101 @@ PkcStatus pkl_fail(PkcStatus status, const char* text)
     return fail(status, text ? text : "");
 }
 
+extern int interlace_seen; // drawing.cpp
+
 void pkl_frame_present(const struct unix_video_frame* frame)
 {
     if (!frame || !frame->pixels || frame->width <= 0 || frame->height <= 0 || frame->pixbytes != 4) {
         return;
     }
-    // The picture handed over: the whole buffer, or with gfx_filter_autoscale=manual the part
-    // WinUAE's scaler chose (the gfx_center_* position and size), black where it runs past the
-    // buffer's edges.
-    int cx = 0, cy = 0, cw = frame->width, ch = frame->height;
-    if (currprefs.gf[0].gfx_filter_autoscale == AUTOSCALE_MANUAL && frame->source_w >= 1.0f &&
-        frame->source_h >= 1.0f) {
-        cx = int(frame->source_x + 0.5f);
-        cy = int(frame->source_y + 0.5f);
-        cw = int(frame->source_w + 0.5f);
-        ch = int(frame->source_h + 0.5f);
+    int ox = 0, oy = 0;
+    get_custom_topedge(&ox, &oy, false);
+    // get_custom_topedge() takes a row off a laced frame's edge for WinUAE's filters
+    // (get_filter_compatibility_offset); the buffer's lines don't move.
+    if (interlace_seen > 0) {
+        oy++;
     }
+    const int res = currprefs.gfx_resolution;
+    const int vres = currprefs.gfx_vresolution;
+    g_frame.frame = g_frames + 1; // the frame that is ending
+    g_frame.refresh_hz = float(vblank_hz);
+    g_frame.format = PKC_PIXEL_XRGB8888;
+    g_frame.flags = 0;
+    g_geometry.size = sizeof(PkcDisplayGeometry);
+    if (adisplays[0].picasso_on) {
+        // An RTG screen: all of it, as the board shows it.
+        const size_t row = size_t(frame->width) * 4;
+        g_pixels.resize(row * size_t(frame->height));
+        for (int y = 0; y < frame->height; y++) {
+            memcpy(g_pixels.data() + size_t(y) * row,
+                   frame->pixels + size_t(y) * size_t(frame->rowbytes), row);
+        }
+        g_geometry.full_w = frame->width;
+        g_geometry.full_h = frame->height;
+        g_geometry.crop_x = g_geometry.crop_y = 0;
+        g_geometry.visible_left_border = g_geometry.frame_y_adjust = 0;
+        g_frame.window_x = g_frame.window_y = 0;
+        g_frame.pixel_shres = g_frame.line_rows = 1;
+        g_frame.width = uint32_t(frame->width);
+        g_frame.height = uint32_t(frame->height);
+        g_frame.pitch = uint32_t(row);
+        return;
+    }
+    // The picture PuAE would hand over (picture.cpp), cut from WinUAE's buffer: its first pixel
+    // is beam position `ox` (pixels of 1 << res to a lores pixel) on row `oy` (rows of 1 << vres
+    // to a line), and what lies outside it is black.
+    PklPicture pic;
+    pkl_picture_frame(pic);
+    if (pic.repeat && !g_pixels.empty()) {
+        return; // PuAE's old_frame: the last picture again while a resolution change settles
+    }
+    const int wm = pic.width_multiplier;
+    const int wmu = 1 << res;
+    const int rpl = pic.rows_per_line;
+    const int rows = 1 << vres;
+    const int cw = pic.width, ch = pic.height;
     const size_t row = size_t(cw) * 4;
     g_pixels.assign(row * size_t(ch), 0);
+    const bool same = wm == wmu && rpl == rows;
     for (int y = 0; y < ch; y++) {
-        const int sy = cy + y;
+        const int sy = ((pic.top_line * rpl + pic.top_row + y) * rows) / rpl - oy;
         if (sy < 0 || sy >= frame->height) {
             continue;
         }
-        const int x0 = std::max(0, -cx);
-        const int x1 = std::min(cw, frame->width - cx);
-        if (x1 > x0) {
-            memcpy(g_pixels.data() + size_t(y) * row + size_t(x0) * 4,
-                   frame->pixels + size_t(sy) * size_t(frame->rowbytes) + size_t(cx + x0) * 4,
-                   size_t(x1 - x0) * 4);
+        const uint8_t* src = frame->pixels + size_t(sy) * size_t(frame->rowbytes);
+        uint8_t* dst = g_pixels.data() + size_t(y) * row;
+        if (same) {
+            const int sx = pic.left - ox;
+            const int x0 = std::max(0, -sx);
+            const int x1 = std::min(cw, frame->width - sx);
+            if (x1 > x0) {
+                memcpy(dst + size_t(x0) * 4, src + size_t(sx + x0) * 4, size_t(x1 - x0) * 4);
+            }
+            continue;
+        }
+        // WinUAE's buffer is still at the old resolution (the change lands at its next frame).
+        for (int x = 0; x < cw; x++) {
+            const int sx = ((pic.left + x) * wmu) / wm - ox;
+            if (sx >= 0 && sx < frame->width) {
+                memcpy(dst + size_t(x) * 4, src + size_t(sx) * 4, 4);
+            }
         }
     }
-    // Where the buffer sits on the beam: its first pixel is super-hires pixel `ox << shift` of
-    // line `oy >> vres` (WinUAE's manual crop counts from there). The host maps the picture with
-    // PuAE's geometry (AmigaScreenMap: origin = (crop_x + visible_left_border) / pixels a lores
-    // pixel, line = frame_y_adjust + crop_y / rows a line), so it is reported in those terms.
-    int ox = 0, oy = 0;
-    get_custom_topedge(&ox, &oy, false);
-    const int shift = RES_MAX - currprefs.gfx_resolution;
-    const int vres = currprefs.gfx_vresolution;
-    g_geometry.size = sizeof(PkcDisplayGeometry);
-    g_geometry.full_w = frame->width;
-    g_geometry.full_h = frame->height;
-    g_geometry.crop_x = cx;
-    g_geometry.crop_y = cy;
-    g_geometry.visible_left_border = ox;
-    g_geometry.frame_y_adjust = oy >> vres;
-    g_frame.window_x = (ox + cx) << shift;
-    g_frame.window_y = (oy + cy) >> vres;
-    g_frame.pixel_shres = 1u << shift;
-    g_frame.line_rows = 1u << vres;
+    // The host maps the picture with PuAE's geometry (AmigaScreenMap: origin = (crop_x +
+    // visible_left_border) / pixels a lores pixel, line = frame_y_adjust + crop_y / rows a line).
+    g_geometry.full_w = pic.full_w;
+    g_geometry.full_h = pic.full_h;
+    g_geometry.crop_x = pic.crop_x;
+    g_geometry.crop_y = pic.crop_y;
+    g_geometry.visible_left_border = pic.vlb;
+    g_geometry.frame_y_adjust = pic.ya;
+    g_frame.window_x = uint32_t((pic.left << RES_MAX) / wm);
+    g_frame.window_y = uint32_t(pic.top_line + pic.top_row / rpl);
+    g_frame.pixel_shres = uint32_t((1 << RES_MAX) / wm);
+    g_frame.line_rows = uint32_t(rpl);
     g_frame.width = uint32_t(cw);
     g_frame.height = uint32_t(ch);
     g_frame.pitch = uint32_t(row);
-    g_frame.format = PKC_PIXEL_XRGB8888;
-    g_frame.flags = 0;
-    g_frame.frame = g_frames + 1;   // the frame that is ending
-    g_frame.refresh_hz = float(vblank_hz);
 }
 
 void pkl_audio_write(const int16_t* samples, size_t frames, int channels)

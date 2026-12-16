@@ -13032,3 +13032,11 @@ void custom_end_drawing(void)
 	draw_denise_line_queue_flush();
 	end_draw_denise();
 }
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo's accessors (od-peekaboo/picture.cpp, the auto resolution as PuAE decides it). */
+uae_u16 peekaboo_custom_bplcon0(void)
+{
+	return bplcon0;
+}
+#endif

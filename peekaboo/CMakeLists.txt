@@ -143,6 +143,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/inspect.cpp"
     "${WINUAE_ROOT}/od-peekaboo/logging.cpp"
     "${WINUAE_ROOT}/od-peekaboo/media.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/picture.cpp"
     "${WINUAE_ROOT}/od-peekaboo/screenshot.cpp"
     "${WINUAE_ROOT}/od-peekaboo/services.cpp"
     "${WINUAE_ROOT}/od-peekaboo/state.cpp"

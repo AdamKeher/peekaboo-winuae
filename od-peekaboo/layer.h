@@ -52,6 +52,8 @@ PkcStatus pkl_write_memory(uint32_t space, uint32_t addr, const void* buf, size_
 void pkl_drive_refresh(void);
 void pkl_drive_clear(void);
 size_t pkl_poll_events(PkcEvent* out, size_t cap);
+// Queues an event for poll_events (any thread).
+void pkl_push_event(const PkcEvent& ev);
 PkcStatus pkl_drive_snapshot(uint32_t index, void* rec, size_t cap, size_t* needed);
 PkcStatus pkl_media_insert(int drive, const char* path, uint32_t flags);
 PkcStatus pkl_media_eject(int drive);
@@ -82,5 +84,30 @@ void pkl_state_write_header(void* buffer, size_t stream, uint64_t frames, size_t
                             int start_hpos);
 bool pkl_state_read_header(const void* buffer, size_t size, size_t* stream, uint64_t* frames,
                            size_t* audio_bytes, int* start_hpos, std::string& error);
+
+/* picture.cpp: the picture as PuAE hands it over (crop, centring, the auto resolutions), from
+ * the peekaboo.picture.* keys. pkl_picture_frame() runs once a frame, as the frame is shown, and
+ * says which part of WinUAE's buffer is the picture: row r, pixel i of it is beam position
+ * `left + i` (pixels of `width_multiplier` to a lores pixel, as PuAE counts them) on buffer row
+ * `(top_line << vres) + top_row + r` counted from WinUAE's top edge. `repeat`: show the last
+ * picture again (PuAE's old_frame, while a resolution change settles). */
+struct PklPicture
+{
+    bool repeat = false;
+    int left = 0, width_multiplier = 2;
+    int top_line = 0, top_row = 0, rows_per_line = 1;
+    int width = 0, height = 0;
+    int full_w = 0, full_h = 0, crop_x = 0, crop_y = 0, vlb = 0, ya = 0;
+};
+// A peekaboo.picture.* key: false with `error` when it isn't one or its value is wrong; `apply`
+// false only checks it.
+bool pkl_picture_option(const std::string& key, const std::string& value, std::string& error,
+                        bool apply = true);
+// configure: the options back to PuAE's defaults, the canvas set up again at the first frame.
+void pkl_picture_reset(void);
+// get_av_info before the first frame: the canvas the options give, and its aspect.
+void pkl_picture_canvas(bool ntsc, int& width, int& height, int& max_width, int& max_height,
+                        float& aspect);
+void pkl_picture_frame(PklPicture& out);
 
 #endif /* OD_PEEKABOO_LAYER_H */

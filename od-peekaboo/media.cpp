@@ -208,6 +208,15 @@ void pkl_drive_clear(void)
     pkl_media_forget();
 }
 
+void pkl_push_event(const PkcEvent& ev)
+{
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    g_events.push_back(ev);
+    while (g_events.size() > kEventLimit) {
+        g_events.pop_front();
+    }
+}
+
 size_t pkl_poll_events(PkcEvent* out, size_t cap)
 {
     std::lock_guard<std::mutex> lock(g_state_mutex);
