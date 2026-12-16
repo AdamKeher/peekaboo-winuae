@@ -6898,6 +6898,9 @@ void m68k_go (int may_quit)
 		if (restored) {
 			restored = 0;
 			savestate_restore_final();
+#ifdef PEEKABOO_CORE
+			PEEKABOO_HOOK(state_restored);
+#endif
 		}
 #endif
 

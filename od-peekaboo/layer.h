@@ -8,6 +8,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <string>
+#include <vector>
+
 #include "peekaboo_core.h"
 
 struct unix_video_frame;
@@ -26,6 +29,11 @@ void pkl_frame_present(const struct unix_video_frame* frame);
 /* sound.cpp: interleaved int16 samples for the host (emulator thread). */
 void pkl_audio_write(const int16_t* samples, size_t frames, int channels);
 int pkl_audio_rate(void);
+/* The samples Paula has put in the block not yet handed over (bytes; out NULL: how many), and
+ * putting them back after a restore. The host owns the machine. */
+size_t pkl_sound_pending(void* out, size_t cap);
+void pkl_sound_set_pending(const void* data, size_t bytes);
+size_t pkl_sound_pending_max(void);
 
 /* support.cpp: the host has asked the machine to go away. */
 bool pkl_quit_requested(void);
@@ -53,5 +61,15 @@ PkcStatus pkl_media_set_flags(int drive, uint32_t flags);
  * every disk back unprotected. Any thread; the hold runs on the emulator thread. */
 void pkl_media_want_protection(int drive, int wanted);
 void pkl_media_hold_protection(void);
+
+/* state.cpp: savestates (the host owns the machine). The bound is fixed for a configuration;
+ * capture takes WinUAE's stream to memory, without PIC0 and what follows the first END. */
+size_t pkl_state_bound(void);
+size_t pkl_state_header_size(void);
+bool pkl_state_capture(std::vector<uint8_t>& out, std::string& error);
+void pkl_state_write_header(void* buffer, size_t stream, uint64_t frames, size_t audio_bytes,
+                            int start_hpos);
+bool pkl_state_read_header(const void* buffer, size_t size, size_t* stream, uint64_t* frames,
+                           size_t* audio_bytes, int* start_hpos, std::string& error);
 
 #endif /* OD_PEEKABOO_LAYER_H */

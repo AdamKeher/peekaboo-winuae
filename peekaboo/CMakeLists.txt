@@ -71,6 +71,7 @@ set(PEEKABOO_REPLACED
     od-unix/sound.cpp           # od-peekaboo/sound.cpp: samples go to read_audio(), kept in turbo
     od-unix/logging.cpp         # od-peekaboo/logging.cpp: the log goes to PkcHost::log, no console
     od-unix/support.cpp         # od-peekaboo/support.cpp: no signal handlers, quit comes from the host
+    od-unix/screenshot.cpp      # od-peekaboo/screenshot.cpp: pictures come from get_frame(); no PIC0
 )
 if(WIN32)
     # POSIX-only od-unix files; od-peekaboo/win32 has their Windows versions.
@@ -138,6 +139,8 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/inspect.cpp"
     "${WINUAE_ROOT}/od-peekaboo/logging.cpp"
     "${WINUAE_ROOT}/od-peekaboo/media.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/screenshot.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/state.cpp"
     "${WINUAE_ROOT}/od-peekaboo/sound.cpp"
     "${WINUAE_ROOT}/od-peekaboo/support.cpp"
     "${WINUAE_ROOT}/od-peekaboo/upstream_gaps.cpp"

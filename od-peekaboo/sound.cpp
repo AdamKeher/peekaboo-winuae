@@ -142,6 +142,36 @@ void finish_sound_buffer(void)
         (size_t)prepared / (sizeof(uae_s16) * (size_t)channels), channels);
 }
 
+// The block Paula is filling isn't in WinUAE's savestate (it is the host side's, here ours): a
+// state carries it, so that the samples after a load are the ones after the save.
+size_t pkl_sound_pending(void* out, size_t cap)
+{
+    const size_t bytes = (size_t)((uae_u8*)paula_sndbufpt - (uae_u8*)paula_sndbuffer);
+    if (!out) {
+        return bytes;
+    }
+    const size_t n = bytes < cap ? bytes : cap;
+    memcpy(out, paula_sndbuffer, n);
+    return n;
+}
+
+void pkl_sound_set_pending(const void* data, size_t bytes)
+{
+    if (bytes > sizeof paula_sndbuffer) {
+        bytes = sizeof paula_sndbuffer;
+    }
+    bytes &= ~(size_t)1;
+    if (bytes) {
+        memcpy(paula_sndbuffer, data, bytes);
+    }
+    paula_sndbufpt = paula_sndbuffer + bytes / sizeof(uae_u16);
+}
+
+size_t pkl_sound_pending_max(void)
+{
+    return sizeof paula_sndbuffer;
+}
+
 void restart_sound_buffer(void)
 {
     clearbuffer();

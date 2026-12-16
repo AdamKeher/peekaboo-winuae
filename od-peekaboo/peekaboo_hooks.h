@@ -16,6 +16,11 @@
 /* The frame has been drawn and shown; Denise hasn't started on the next one. (custom.cpp,
  * vsync_display_render) */
 void peekaboo_hook_frame_end(void);
+/* Line 0 has begun: where WinUAE takes its own savestates, and where a restore lands. (custom.cpp,
+ * vsync_do) */
+void peekaboo_hook_frame_start(void);
+/* A savestate has been restored and the CPU hasn't started on it. (newcpu.cpp, m68k_go) */
+void peekaboo_hook_state_restored(void);
 #endif
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)

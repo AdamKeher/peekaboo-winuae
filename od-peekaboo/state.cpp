@@ -1,0 +1,188 @@
+/*
+ * state.cpp - the savestate behind state_size / state_save / state_load (api.cpp).
+ *
+ * A state is WinUAE's own savestate (savestate.cpp's chunks), taken to memory uncompressed at a
+ * stop, behind a header of ours and padded to a size fixed for the configuration (Q5 of the
+ * platform run): the RAM the configuration fits plus room for everything else. The stream stops
+ * at its first END (what follows, the configuration and WinUAE's log, a restore never reads) and
+ * goes without PIC0, a screenshot WinUAE keeps for its own GUI.
+ *
+ * A save is taken where the machine stops: the frame end (custom.cpp's vsync_handler_render),
+ * the place WinUAE takes its own a few statements later (trigger_vsync_line's savestate_check).
+ * A load goes through WinUAE's own restore, the reset path of m68k_go (newcpu.cpp), which
+ * reads the stream from a file; api.cpp hands the machine over until PEEKABOO_HOOK(
+ * state_restored) brings it back.
+ */
+#include "sysconfig.h"
+#include "sysdeps.h"
+
+#include "options.h"
+#include "zfile.h"
+
+#include "layer.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+// savestate.cpp's Peekaboo block: a state in a memory zfile of `hint` bytes the caller closes,
+// its length the write position; NULL on failure.
+struct zfile* peekaboo_savestate_save(size_t hint);
+
+namespace {
+
+constexpr char kMagic[4] = {'P', 'K', 'W', 'S'};
+constexpr uint32_t kVersion = 2;
+// Room past the RAM for every other chunk: the chipset, CPU, FPU and MMU, the floppies' tracks
+// (DSD0-3, at most ~53 KB a drive with timing), the boards' own state, the file systems. An A500
+// running a boot block saves 17 KB past its RAM.
+constexpr size_t kHeadroom = 512u << 10;
+constexpr size_t kRound = 64u << 10;
+
+struct Header
+{
+    char magic[4];
+    uint32_t version;
+    uint64_t stream;      // bytes of WinUAE's stream after the header
+    uint64_t frames;      // the layer's frame count at the save
+    uint64_t audio_bytes; // Paula's block not yet handed over, after the stream
+    int32_t start_hpos;   // taken at a frame start: the beam's hpos there (diagnostics); else -1
+    uint32_t reserved;
+};
+
+uint32_t be32(const uint8_t* p)
+{
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
+
+size_t ram_bytes(void)
+{
+    size_t n = size_t(currprefs.chipmem.size) + currprefs.bogomem.size +
+               currprefs.mbresmem_low.size + currprefs.mbresmem_high.size +
+               currprefs.z3chipmem.size + currprefs.cpuboardmem1.size +
+               currprefs.cpuboardmem2.size;
+    for (int i = 0; i < MAX_RAM_BOARDS; i++) {
+        n += size_t(currprefs.fastmem[i].size) + currprefs.z3fastmem[i].size;
+    }
+    for (int i = 0; i < MAX_RTG_BOARDS; i++) {
+        n += currprefs.rtgboards[i].rtgmem_size;
+    }
+    return n;
+}
+
+}  // namespace
+
+size_t pkl_state_bound(void)
+{
+    const size_t n = sizeof(Header) + ram_bytes() + pkl_sound_pending_max() + kHeadroom;
+    return (n + kRound - 1) / kRound * kRound;
+}
+
+// WinUAE's chunks are walked the way restore_chunk reads them: a name, a size counting the name,
+// the size and the flags; flags bit 0 (compressed) adds a length; data, padded with 1-4 bytes.
+// END has a size of 8 and nothing after it.
+bool pkl_state_capture(std::vector<uint8_t>& out, std::string& error)
+{
+    // The last save's length and a little: a save each frame (the frame-start capture) writes
+    // into a buffer of the right size instead of growing one from 1000 bytes.
+    static size_t s_hint = 1u << 20;
+    struct zfile* f = peekaboo_savestate_save(s_hint);
+    if (!f) {
+        error = "WinUAE's save failed";
+        return false;
+    }
+    const size_t length = size_t(zfile_ftell(f));
+    static std::vector<uint8_t> raw;
+    raw.resize(length);
+    zfile_fseek(f, 0, SEEK_SET);
+    const size_t got = raw.empty() ? 0 : zfile_fread(raw.data(), 1, raw.size(), f);
+    zfile_fclose(f);
+    if (got != raw.size()) {
+        error = "WinUAE's save couldn't be read back";
+        return false;
+    }
+    if (length + (64u << 10) > s_hint) {
+        s_hint = length + (256u << 10);
+    }
+    out.clear();
+    out.reserve(raw.size());
+    size_t p = 0;
+    while (p + 8 <= raw.size()) {
+        const uint32_t size = be32(&raw[p + 4]);
+        if (memcmp(&raw[p], "END ", 4) == 0) {
+            out.insert(out.end(), raw.begin() + p, raw.begin() + p + 8);
+            return true;
+        }
+        size_t next = p + 8;
+        if (size > 12) {
+            if (p + 12 > raw.size()) {
+                break;
+            }
+            const bool packed = (be32(&raw[p + 8]) & 1) != 0;
+            const size_t data = size - 12 - (packed ? 4 : 0);
+            next = p + 12 + (packed ? 4 : 0) + data + (4 - (data & 3));
+        }
+        if (next > raw.size()) {
+            break;
+        }
+        if (memcmp(&raw[p], "PIC0", 4) != 0) {
+            out.insert(out.end(), raw.begin() + p, raw.begin() + next);
+        }
+        p = next;
+    }
+    error = "WinUAE's save has no END chunk";
+    return false;
+}
+
+size_t pkl_state_header_size(void)
+{
+    return sizeof(Header);
+}
+
+void pkl_state_write_header(void* buffer, size_t stream, uint64_t frames, size_t audio_bytes,
+                            int start_hpos)
+{
+    Header h{};
+    memcpy(h.magic, kMagic, sizeof(kMagic));
+    h.version = kVersion;
+    h.stream = stream;
+    h.frames = frames;
+    h.audio_bytes = audio_bytes;
+    h.start_hpos = start_hpos;
+    memcpy(buffer, &h, sizeof(h));
+}
+
+bool pkl_state_read_header(const void* buffer, size_t size, size_t* stream, uint64_t* frames,
+                           size_t* audio_bytes, int* start_hpos, std::string& error)
+{
+    if (size < sizeof(Header)) {
+        error = "too short for a state";
+        return false;
+    }
+    Header h;
+    memcpy(&h, buffer, sizeof(h));
+    if (memcmp(h.magic, kMagic, sizeof(kMagic)) != 0) {
+        error = "not a state of this core";
+        return false;
+    }
+    if (h.version != kVersion) {
+        error = "a state of another version of this core";
+        return false;
+    }
+    if (h.stream < 16 || h.stream > size - sizeof(Header) ||
+        h.audio_bytes > size - sizeof(Header) - h.stream) {
+        error = "the state's length is wrong";
+        return false;
+    }
+    const uint8_t* s = static_cast<const uint8_t*>(buffer) + sizeof(Header);
+    if (memcmp(s, "ASF ", 4) != 0 || memcmp(s + h.stream - 8, "END ", 4) != 0) {
+        error = "the state's stream is damaged";
+        return false;
+    }
+    *stream = size_t(h.stream);
+    *frames = h.frames;
+    *audio_bytes = size_t(h.audio_bytes);
+    *start_hpos = h.start_hpos;
+    return true;
+}

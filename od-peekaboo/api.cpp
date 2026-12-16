@@ -31,6 +31,7 @@
 #include "custom.h"
 #include "events.h"
 #include "newcpu.h"
+#include "savestate.h"
 #include "inputdevice.h"
 #include "fsdb.h"
 #include "registry.h"
@@ -113,6 +114,27 @@ std::string g_config_path;
 std::string g_ini_path;
 std::vector<std::string> g_args;
 bool g_unknown_logged = false;  // emulator thread
+
+// Savestates (state.cpp). A load goes through WinUAE's restore on the emulator thread: the host
+// writes the stream to this image's .uss, asks for the restore and a reset, and hands the machine
+// over until PEEKABOO_HOOK(state_restored) brings it back.
+std::string g_state_path;                   // this image's .uss: written for a load, then removed
+size_t g_state_bound = 0;                   // state_size: fixed once the machine has started
+std::atomic<bool> g_restore_pending{false};
+bool g_restore_failed = false;              // emulator thread, before it parks
+int g_restore_waited = 0;                   // emulator thread: frame ends with a restore pending
+uint64_t g_restore_frames = 0;              // the frame count the state was saved at
+std::vector<uint8_t> g_restore_audio;       // Paula's block at the save
+
+// PKC_KNOB_STATE_CAPTURE: a savestate at each frame start (line 0, where WinUAE takes its own and
+// where a restore lands), so that a load resumes where the machine was. A cycle-exact CPU is in
+// the middle of an instruction there: WinUAE's CPU tracer records it (CPUT) and the restore
+// replays it, so the tracer runs while the capture is armed.
+std::atomic<bool> g_capture_armed{false};
+std::vector<uint8_t> g_capture;             // the newest capture, padded to state_size
+PkcFrameStart g_frame_start{};              // where it was taken; seq 0: none yet
+uint64_t g_capture_seq = 0;
+bool g_capture_traced = false;              // emulator thread: the capture turned the tracer on
 
 // The configuration, kept in parts so that a floppy inserted or ejected before the first run (no
 // machine yet: WinUAE reads the file when the emulator thread starts) rewrites its lines.
@@ -503,6 +525,10 @@ void api_destroy(PkcCore* core)
         remove(g_ini_path.c_str());
         g_ini_path.clear();
     }
+    if (!g_state_path.empty()) {
+        remove(g_state_path.c_str());
+        g_state_path.clear();
+    }
     g_configured = false;
     g_created = false;
 }
@@ -522,10 +548,14 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.input_mask = (1u << PKC_INPUT_KEY) | (1u << PKC_INPUT_MOUSE) | (1u << PKC_INPUT_JOYSTICK);
     out.space_mask = 1u << PKC_SPACE_CPU;
     out.snapshot_mask = (uint64_t(1) << PKC_SNAP_MEMORY_MAP) | (uint64_t(1) << PKC_SNAP_DRIVE) |
-                        (uint64_t(1) << PKC_SNAP_DISPLAY_GEOMETRY);
+                        (uint64_t(1) << PKC_SNAP_DISPLAY_GEOMETRY) |
+                        (uint64_t(1) << PKC_SNAP_FRAME_START) |
+                        (uint64_t(1) << PKC_SNAP_FRAME_START_STATE);
     // DF0-DF3; floppy write protection through media_set_flags.
     out.media_mask = 0xFu;
     out.flags |= PKC_CAP_MEDIA_FLAGS;
+    out.flags |= PKC_CAP_STATE;
+    out.knob_mask = uint64_t(1) << PKC_KNOB_STATE_CAPTURE;
     out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
                      (1u << PKC_EVENT_DRIVE_MOTOR) | (1u << PKC_EVENT_DRIVE_WRITE);
     const size_t n = std::min<size_t>(caps->size ? caps->size : sizeof(PkcCaps), sizeof(PkcCaps));
@@ -712,6 +742,7 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
     g_config_head = text;
     g_window = window_from_config(text);
     g_config_path = join(g_save_dir, (std::string(stem) + ".uae").c_str());
+    g_state_path = join(g_save_dir, (std::string(stem) + ".uss").c_str());
     if (PkcStatus s = write_config(); s != PKC_OK) {
         return s;
     }
@@ -1084,9 +1115,6 @@ PkcStatus api_media_set_flags(PkcCore* core, uint32_t slot, uint32_t flags)
 }
 
 PkcStatus api_media_read_track(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("media_read_track"); }
-PkcStatus api_state_size(PkcCore*, size_t*) { return unsupported("state_size"); }
-PkcStatus api_state_save(PkcCore*, void*, size_t) { return unsupported("state_save"); }
-PkcStatus api_state_load(PkcCore*, const void*, size_t) { return unsupported("state_load"); }
 PkcStatus machine_stopped(PkcCore* core, const char* what)
 {
     if (PkcStatus s = check(core, what); s != PKC_OK) {
@@ -1095,6 +1123,133 @@ PkcStatus machine_stopped(PkcCore* core, const char* what)
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_started || g_exited) {
         return fail(PKC_E_STATE, std::string(what) + ": no machine");
+    }
+    return PKC_OK;
+}
+
+// Q5: the size is fixed for the configuration (WinUAE reads it when the machine starts): the RAM
+// it fits plus room for the rest, saved uncompressed; a save is padded to it.
+size_t state_bound()
+{
+    if (g_state_bound == 0) {
+        g_state_bound = pkl_state_bound();
+    }
+    return g_state_bound;
+}
+
+PkcStatus api_state_size(PkcCore* core, size_t* size)
+{
+    if (PkcStatus s = machine_stopped(core, "state_size"); s != PKC_OK) {
+        return s;
+    }
+    if (!size) {
+        return fail(PKC_E_ARGUMENT, "state_size: no size");
+    }
+    *size = state_bound();
+    return PKC_OK;
+}
+
+// A state into `out` (at least state_bound() bytes): the header, WinUAE's stream, Paula's block,
+// zeros to the end. Emulator thread at a frame start, or the host at a stop.
+PkcStatus state_write(uint8_t* out, size_t size, const char* what, int start_hpos)
+{
+    static std::vector<uint8_t> stream;
+    std::string error;
+    if (!pkl_state_capture(stream, error)) {
+        return fail(PKC_E_INTERNAL, std::string(what) + ": " + error);
+    }
+    const size_t head = pkl_state_header_size();
+    const size_t audio = pkl_sound_pending(nullptr, 0);
+    const size_t used = head + stream.size() + audio;
+    if (used > size) {
+        return fail(PKC_E_INTERNAL, std::string(what) + ": the state (" + std::to_string(used) +
+                                        " bytes) is larger than state_size (" +
+                                        std::to_string(size) + ")");
+    }
+    pkl_state_write_header(out, stream.size(), g_frames, audio, start_hpos);
+    memcpy(out + head, stream.data(), stream.size());
+    pkl_sound_pending(out + head + stream.size(), audio);
+    memset(out + used, 0, size - used);
+    return PKC_OK;
+}
+
+PkcStatus api_state_save(PkcCore* core, void* buffer, size_t size)
+{
+    if (PkcStatus s = machine_stopped(core, "state_save"); s != PKC_OK) {
+        return s;
+    }
+    if (!buffer) {
+        return fail(PKC_E_ARGUMENT, "state_save: no buffer");
+    }
+    const size_t bound = state_bound();
+    if (size < bound) {
+        return fail(PKC_E_ARGUMENT, "state_save: the buffer is smaller than state_size");
+    }
+    if (PkcStatus s = state_write(static_cast<uint8_t*>(buffer), bound, "state_save", -1);
+        s != PKC_OK) {
+        return s;
+    }
+    memset(static_cast<uint8_t*>(buffer) + bound, 0, size - bound);
+    return PKC_OK;
+}
+
+PkcStatus api_state_load(PkcCore* core, const void* buffer, size_t size)
+{
+    if (PkcStatus s = machine_stopped(core, "state_load"); s != PKC_OK) {
+        return s;
+    }
+    if (!buffer) {
+        return fail(PKC_E_ARGUMENT, "state_load: no state");
+    }
+    size_t stream = 0;
+    size_t audio = 0;
+    uint64_t frames = 0;
+    int start_hpos = -1; // diagnostics only
+    std::string error;
+    if (!pkl_state_read_header(buffer, size, &stream, &frames, &audio, &start_hpos, error)) {
+        return fail(PKC_E_ARGUMENT, "state_load: " + error);
+    }
+    const uint8_t* bytes = static_cast<const uint8_t*>(buffer) + pkl_state_header_size();
+    // WinUAE's restore reads a file.
+    FILE* f = fopen(g_state_path.c_str(), "wb");
+    if (!f) {
+        return fail(PKC_E_IO, "state_load: can't write " + g_state_path);
+    }
+    const bool written = fwrite(bytes, 1, stream, f) == stream;
+    if (fclose(f) != 0 || !written) {
+        remove(g_state_path.c_str());
+        return fail(PKC_E_IO, "state_load: can't write " + g_state_path);
+    }
+    g_restore_audio.assign(bytes + stream, bytes + stream + audio);
+    g_restore_frames = frames;
+    g_restore_failed = false;
+    g_restore_waited = 0;
+    {
+        // The restore is a reset: WinUAE clears the ports.
+        std::lock_guard<std::mutex> lock(g_input_mutex);
+        g_input_resend = true;
+    }
+    savestate_initsave(g_state_path.c_str(), 2, 1, false);
+    savestate_state = STATE_DORESTORE;
+    g_restore_pending.store(true);
+    uae_reset(0, 0);
+    {
+        std::unique_lock<std::mutex> lock(g_mutex);
+        g_owner = Owner::Emulator;
+        g_cv.notify_all();
+        g_cv.wait(lock, [] { return g_owner == Owner::Host; });
+    }
+    remove(g_state_path.c_str());
+    g_restore_audio.clear();
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_exited) {
+            return fail(PKC_E_STATE, "state_load: the machine has quit");
+        }
+    }
+    if (g_restore_failed) {
+        return fail(PKC_E_INTERNAL, "state_load: WinUAE didn't restore the state (the machine "
+                                    "has been reset)");
     }
     return PKC_OK;
 }
@@ -1151,6 +1306,32 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
         memcpy(rec, &g_geometry, sizeof(PkcDisplayGeometry));
         return PKC_OK;
     }
+    case PKC_SNAP_FRAME_START: {
+        if (needed) {
+            *needed = sizeof(PkcFrameStart);
+        }
+        if (!rec || cap < sizeof(PkcFrameStart)) {
+            return fail(PKC_E_BUFFER, "get_snapshot: the record is too small");
+        }
+        PkcFrameStart out = g_frame_start;
+        out.size = sizeof(PkcFrameStart);
+        memcpy(rec, &out, sizeof(out));
+        return PKC_OK;
+    }
+    case PKC_SNAP_FRAME_START_STATE:
+        // The savestate taken at the newest frame start (PKC_KNOB_STATE_CAPTURE arms it); its
+        // PkcFrameStart::seq names it. Asked with cap 0 for the size.
+        if (needed) {
+            *needed = g_capture.size();
+        }
+        if (g_capture.empty()) {
+            return fail(PKC_E_NOT_FOUND, "get_snapshot: no frame-start state captured");
+        }
+        if (!rec || cap < g_capture.size()) {
+            return fail(PKC_E_BUFFER, "get_snapshot: buffer too small");
+        }
+        memcpy(rec, g_capture.data(), g_capture.size());
+        return PKC_OK;
     default:
         return unsupported("get_snapshot (this kind)");
     }
@@ -1166,8 +1347,47 @@ PkcStatus api_stream_config(PkcCore*, uint32_t, uint32_t, const PkcStreamConfig*
 PkcStatus api_stream_read(PkcCore*, uint32_t, uint32_t, uint64_t*, void*, size_t, PkcStreamInfo*) { return unsupported("stream_read"); }
 PkcStatus api_stream_clear(PkcCore*, uint32_t, uint32_t) { return unsupported("stream_clear"); }
 PkcStatus api_stream_payload(PkcCore*, uint32_t, uint64_t, void*, size_t, size_t*) { return unsupported("stream_payload"); }
-PkcStatus api_knob_set(PkcCore*, uint32_t, uint32_t, int64_t) { return unsupported("knob_set"); }
-PkcStatus api_knob_get(PkcCore*, uint32_t, uint32_t, int64_t*) { return unsupported("knob_get"); }
+PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t value)
+{
+    if (PkcStatus s = check(core, "knob_set"); s != PKC_OK) {
+        return s;
+    }
+    switch (kind) {
+    case PKC_KNOB_STATE_CAPTURE:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        // Takes effect at the next frame start; off drops the capture held.
+        g_capture_armed.store(value != 0);
+        if (!value) {
+            g_capture.clear();
+            g_frame_start = PkcFrameStart{};
+        }
+        return PKC_OK;
+    default:
+        return unsupported("knob_set (this kind)");
+    }
+}
+
+PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* value)
+{
+    if (PkcStatus s = check(core, "knob_get"); s != PKC_OK) {
+        return s;
+    }
+    if (!value) {
+        return fail(PKC_E_ARGUMENT, "knob_get: no value");
+    }
+    switch (kind) {
+    case PKC_KNOB_STATE_CAPTURE:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_get: no such index");
+        }
+        *value = g_capture_armed.load() ? 1 : 0;
+        return PKC_OK;
+    default:
+        return unsupported("knob_get (this kind)");
+    }
+}
 PkcStatus api_knob_set_block(PkcCore*, uint32_t, uint32_t, const void*, size_t) { return unsupported("knob_set_block"); }
 PkcStatus api_knob_get_block(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("knob_get_block"); }
 PkcStatus api_rev_get_icount(PkcCore*, uint64_t*) { return unsupported("rev_get_icount"); }
@@ -1376,6 +1596,17 @@ void peekaboo_hook_frame_end(void)
         park(PKC_STOP_QUIT);
         return;
     }
+    if (g_restore_pending.load()) {
+        // A load waits for WinUAE's restore, at the reset that follows this frame end. Three
+        // frame ends without it: WinUAE didn't take the state (restore_state() logs why).
+        if (++g_restore_waited < 3) {
+            return;
+        }
+        g_restore_pending.store(false);
+        g_restore_failed = true;
+        park(PKC_STOP_REQUESTED);
+        return;
+    }
     if (g_stop_requested.exchange(false)) {
         park(PKC_STOP_REQUESTED);
         return;
@@ -1383,6 +1614,61 @@ void peekaboo_hook_frame_end(void)
     if (g_frames >= g_target_frame) {
         park(PKC_STOP_UNTIL);
     }
+}
+
+// Line 0 has begun (custom.cpp's vsync_do, WinUAE's own save point; a cycle-exact CPU is mid-
+// instruction). With the capture armed, a state is taken here each frame. The CPU tracer is
+// switched on first and the capture starts a frame later: the instruction in flight when it went
+// on wasn't recorded.
+void peekaboo_hook_frame_start(void)
+{
+    if (!g_capture_armed.load()) {
+        if (g_capture_traced) {
+            set_cpu_tracer(false);
+            g_capture_traced = false;
+        }
+        return;
+    }
+    if (can_cpu_tracer() && !is_cpu_tracer()) {
+        // Off: armed just now, or a restore's replay has finished with it (while the replay runs
+        // it refuses, cpu_tracer -1). The capture starts at the next frame start.
+        g_capture_traced = set_cpu_tracer(true);
+        return;
+    }
+    g_capture.resize(state_bound());
+    if (state_write(g_capture.data(), g_capture.size(), "frame-start capture",
+                    int(current_hpos())) != PKC_OK) {
+        g_capture.clear();
+        return;
+    }
+    g_frame_start.size = sizeof(PkcFrameStart);
+    g_frame_start.cycle = uint32_t(get_cycles() / CYCLE_UNIT);
+    g_frame_start.icount = 0;
+    g_frame_start.seq = ++g_capture_seq;
+}
+
+// A savestate is in and the CPU hasn't started on it (m68k_go's reset path). A load hands the
+// machine back here: the frame count is the save's, Paula's block the save's, and what was queued
+// for read_audio belongs to the timeline left behind.
+void peekaboo_hook_state_restored(void)
+{
+    if (!g_restore_pending.exchange(false)) {
+        return;
+    }
+    g_frames = g_restore_frames;
+    // F24: WinUAE's restore (custom_reset) puts the beam at the end of the last line, hpos 0, and
+    // runs line 0's start again; a frame-start state was taken inside line 0's hsync handler. The
+    // CPU comes out about two colour clocks ahead of the beam. Not corrected here: moving the
+    // beam alone, not the event timers, is upstream logic (core-api.md, F24).
+    pkl_sound_set_pending(g_restore_audio.data(), g_restore_audio.size());
+    // The capture held is of the timeline left behind; the next is taken once the tracer is back.
+    g_capture.clear();
+    g_frame_start = PkcFrameStart{};
+    {
+        std::lock_guard<std::mutex> lock(g_audio_mutex);
+        g_audio.clear();
+    }
+    park(PKC_STOP_REQUESTED);
 }
 
 extern "C" PKC_EXPORT const PkcApi* peekaboo_core_get_api(uint32_t abi_major)

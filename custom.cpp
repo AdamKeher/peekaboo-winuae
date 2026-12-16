@@ -6609,6 +6609,9 @@ static bool vsync_do(bool normal)
 {
 	devices_vsync_pre();
 	if (normal) {
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(frame_start);
+#endif
 		if (savestate_check()) {
 			uae_reset(0, 0);
 			return true;

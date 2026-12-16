@@ -2346,3 +2346,26 @@ misc:
 - should we strip all paths from image file names?
 
 */
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo (od-peekaboo/state.cpp): a state saved to memory, uncompressed and without
+   dialogs, as save_state() takes one to a file; `hint` presizes the buffer, so the length is
+   zfile_ftell(). The caller closes the zfile. */
+struct zfile *peekaboo_savestate_save(size_t hint)
+{
+	struct zfile *f = zfile_fopen_empty(NULL, _T("peekaboo.uss"), hint);
+	if (!f)
+		return NULL;
+	savestate_flags = SAVESTATE_NODIALOGS;
+	new_blitter = false;
+	custom_prepare_savestate();
+	int v = save_state_internal(f, _T("Peekaboo"), 0, true);
+	savestate_flags = 0;
+	savestate_state = 0;
+	if (!v || zfile_ferror(f)) {
+		zfile_fclose(f);
+		return NULL;
+	}
+	return f;
+}
+#endif
