@@ -4407,3 +4407,8 @@ uae_u8 dma_get_byte(uaecptr addr)
 		return 0xff;
 	return get_byte(addr);
 }
+
+#ifdef PEEKABOO_CORE
+/* od-peekaboo/guestdbg.cpp: a write to the ROM is dropped (no writable ROM, no A1000 WCS load). */
+int peekaboo_rom_drops_writes(void) { return !(currprefs.rom_readwrite || rom_write_enabled || a1000_kickstart_mode); }
+#endif

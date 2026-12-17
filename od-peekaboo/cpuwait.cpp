@@ -108,8 +108,14 @@ uint8_t owner(unsigned int type)
 
 void peekaboo_cw_wait(unsigned int type)
 {
-    Frame& f = g_buf[g_live];
     const uint8_t o = owner(type);
+    if (peekaboo_ft_live && (o == 8 || o == 9)) {
+        pkl_ft_bus_stall(regs.instruction_pc); // frame timing: kept off the bus by the blitter
+    }
+    if (!peekaboo_cw_on) {
+        return;
+    }
+    Frame& f = g_buf[g_live];
     const uint32_t line = pkl_beam_line();
     const int hpos = current_hpos();
     f.wait_cck++;

@@ -7240,7 +7240,11 @@ static uae_u32 REGPARAM2 custom_wget_1(int hpos, uaecptr addr, int noput, bool i
 	addr &= 0xfff;
 
 	switch (addr & 0x1fe) {
-	case 0x002: v = DMACONR(); break;
+	case 0x002: v = DMACONR();
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(dmaconr, regs.instruction_pc, v);
+#endif
+		break;
 	case 0x004: v = VPOSR(); break;
 	case 0x006: v = VHPOSR(); break;
 

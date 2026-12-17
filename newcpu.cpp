@@ -4816,6 +4816,9 @@ static int do_specialties (int cycles)
 		} else {
 			c = 4;
 		}
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(blit_nasty, c * CYCLE_UNIT);
+#endif
 		x_do_cycles(c * CYCLE_UNIT);
 		spcflags = regs.spcflags;
 #ifdef WITH_PPC

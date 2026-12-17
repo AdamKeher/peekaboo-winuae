@@ -354,10 +354,16 @@ void peekaboo_hook_blit_start(void)
     e.blit_id = ++g_blit_id;
     e.data_offset = g_blit_data_pos;
     g_blit_open = true;
+    if (peekaboo_ft_live) {
+        pkl_ft_blit_start(); // frame timing (guestdbg.cpp)
+    }
 }
 
 void peekaboo_hook_blit_end(void)
 {
+    if (peekaboo_ft_live) {
+        pkl_ft_blit_done(); // frame timing (guestdbg.cpp)
+    }
     if (!g_blit_open) {
         return;
     }

@@ -87,12 +87,29 @@ void peekaboo_hook_disk_dma_end(unsigned int dskpt, int aborted);
 void peekaboo_hook_disk_dma_word(unsigned int addr, unsigned int w);
 void peekaboo_hook_disk_write(int drive, int track);
 extern int peekaboo_cw_on, peekaboo_cw_kind;
+/* Frame timing (guestdbg.cpp) while a capture runs: the CPU-wait hook's blitter slots, DMACONR
+ * reads (custom.cpp, custom_wget_1) and blitter-nasty (newcpu.cpp, do_specialties). */
+extern int peekaboo_ft_live;
+void peekaboo_ft_poll(unsigned int pc, unsigned int status);
+void peekaboo_ft_nasty(unsigned int cycles);
 void peekaboo_cw_wait(unsigned int type);
 void peekaboo_cw_access(void);
 static inline void peekaboo_hook_cpu_wait(unsigned int type)
 {
-    if (peekaboo_cw_on) {
+    if (peekaboo_cw_on | peekaboo_ft_live) {
         peekaboo_cw_wait(type);
+    }
+}
+static inline void peekaboo_hook_dmaconr(unsigned int pc, unsigned int status)
+{
+    if (peekaboo_ft_live) {
+        peekaboo_ft_poll(pc, status);
+    }
+}
+static inline void peekaboo_hook_blit_nasty(unsigned int cycles)
+{
+    if (peekaboo_ft_live) {
+        peekaboo_ft_nasty(cycles);
     }
 }
 static inline void peekaboo_hook_cpu_wait_done(void)

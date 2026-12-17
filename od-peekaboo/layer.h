@@ -57,6 +57,24 @@ PkcStatus pkl_smc_enable(bool on);
 PkcStatus pkl_smc_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
 void pkl_smc_clear(void);
 
+/* guestdbg.cpp: ENGINE9000's guest debug registers (PKC_STREAM_GUEST_DEBUG, the names, the
+ * argument registers; PuAE's 1460) and frame timing (PKC_STREAM_FRAME_TIMING and its poll sites;
+ * PuAE's 1470). */
+void pkl_guestdbg_install(void);
+PkcStatus pkl_guestdbg_set_arg(uint32_t index, uint32_t value);
+PkcStatus pkl_guestdbg_get_arg(uint32_t index, int64_t* value);
+PkcStatus pkl_guestdbg_name(uint32_t index, void* rec, size_t cap, size_t* needed);
+PkcStatus pkl_guestdbg_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
+void pkl_guestdbg_clear(void);
+void pkl_ft_set_mode(int mode);
+uint32_t pkl_ft_state(void);
+PkcStatus pkl_ft_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
+void pkl_ft_clear(void);
+PkcStatus pkl_ft_sites(void* rec, size_t cap, size_t* needed);
+void pkl_ft_bus_stall(uint32_t pc);
+void pkl_ft_blit_start(void);
+void pkl_ft_blit_done(void);
+
 /* disklog.cpp: PKC_STREAM_DISK_DMA (payload: the bytes) and PKC_STREAM_DISK_WRITE; the DSKLEN
  * write's PC and source, from the reg_write hook. */
 void pkl_disk_trigger(uint32_t pc, bool copper);

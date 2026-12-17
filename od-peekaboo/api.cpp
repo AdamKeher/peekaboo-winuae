@@ -771,6 +771,9 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_COPPER);
     out.stream_mask |= bit(PKC_STREAM_DISK_DMA) | bit(PKC_STREAM_DISK_WRITE); // (disklog.cpp)
     out.stream_mask |= bit(PKC_STREAM_SMC);                                   // (smc.cpp)
+    out.stream_mask |= bit(PKC_STREAM_GUEST_DEBUG) | bit(PKC_STREAM_FRAME_TIMING); // guestdbg.cpp
+    out.snapshot_mask |= bit(PKC_SNAP_GUEST_DEBUG_NAME) | bit(PKC_SNAP_FRAME_TIMING_SITES);
+    out.knob_mask |= uint64_t(1) << PKC_KNOB_GUEST_DEBUG_ARG;
     out.snapshot_mask |= bit(PKC_SNAP_COPPER);
     out.flags |= PKC_CAP_BLIT_DATA;
     out.snapshot_mask |= bit(PKC_SNAP_CPU_WAIT_FRAME);
@@ -2058,6 +2061,13 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
     case PKC_SNAP_CPU_WAIT_FRAME:
         // Index 0 the last whole frame, 1 the frame so far (cpuwait.cpp).
         return pkl_cpu_wait_frame(index, rec, cap, needed);
+    case PKC_SNAP_GUEST_DEBUG_NAME: // index the slot, + 0x100 for a counter's (guestdbg.cpp)
+        return pkl_guestdbg_name(index, rec, cap, needed);
+    case PKC_SNAP_FRAME_TIMING_SITES:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "get_snapshot: no such index");
+        }
+        return pkl_ft_sites(rec, cap, needed);
     case PKC_SNAP_DMA_RECORD:
         // By pointer, valid until the next run, as PuAE's (dma.cpp).
         if (PkcStatus s = machine_stopped(core, "get_snapshot"); s != PKC_OK) {
@@ -2318,6 +2328,11 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
         return pkl_smc_enable((config->flags & PKC_STREAM_ENABLE) != 0);
     case PKC_STREAM_MEMWATCH:
         return PKC_OK; // a LOG watch records as it is added
+    case PKC_STREAM_GUEST_DEBUG:
+        return PKC_OK; // always recorded, as PuAE records them
+    case PKC_STREAM_FRAME_TIMING: // the timing mode while enabled; disabled is mode 0
+        pkl_ft_set_mode((config->flags & PKC_STREAM_ENABLE) != 0 ? int(config->mode) : 0);
+        return PKC_OK;
     case PKC_STREAM_CPU_WAIT:
         pkl_cpu_wait_enable((config->flags & PKC_STREAM_ENABLE) != 0);
         return PKC_OK;
@@ -2364,6 +2379,13 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_smc_read(cursor, records, cap, info);
+    case PKC_STREAM_GUEST_DEBUG:
+    case PKC_STREAM_FRAME_TIMING:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return kind == PKC_STREAM_GUEST_DEBUG ? pkl_guestdbg_read(cursor, records, cap, info)
+                                              : pkl_ft_read(cursor, records, cap, info);
     case PKC_STREAM_MEMWATCH:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
@@ -2445,6 +2467,12 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
         return PKC_OK;
     case PKC_STREAM_SMC: // the findings; what ran is kept
         pkl_smc_clear();
+        return PKC_OK;
+    case PKC_STREAM_GUEST_DEBUG:
+        pkl_guestdbg_clear();
+        return PKC_OK;
+    case PKC_STREAM_FRAME_TIMING:
+        pkl_ft_clear();
         return PKC_OK;
     case PKC_STREAM_MEMWATCH:
         pkl_watch_log_clear();
@@ -2600,6 +2628,8 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
         }
         pkl_dma_set(value);
         return PKC_OK;
+    case PKC_KNOB_GUEST_DEBUG_ARG: // index = the argument register (guestdbg.cpp)
+        return pkl_guestdbg_set_arg(index, uint32_t(value));
     case PKC_KNOB_CLIPBOARD_SHARING:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_set: no such index");
@@ -2670,6 +2700,8 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
         }
         *value = pkl_dma_get();
         return PKC_OK;
+    case PKC_KNOB_GUEST_DEBUG_ARG:
+        return pkl_guestdbg_get_arg(index, value);
     case PKC_KNOB_PROTECT: // how many locks the table holds
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_get: no such index");
@@ -3076,6 +3108,7 @@ void peekaboo_hook_frame_end(void)
 void peekaboo_hook_frame_start(void)
 {
     pkl_cpu_wait_frame_start(); // the frame's CPU waits kept whole (cpuwait.cpp)
+    pkl_guestdbg_install();     // the guest debug banks, if a reset or a remap took them
     pkl_copper_frame_start();   // the copper starts the frame in COP1
     // PuAE's 0440: line 0's colour clock, every frame (the capture's seq names a capture alone).
     g_frame_start.size = sizeof(PkcFrameStart);
@@ -3133,6 +3166,7 @@ void peekaboo_hook_state_restored(void)
     if (int* stopped = peekaboo_cpu_trace_stopped(); currprefs.cpu_model < 68060) {
         *stopped = (*stopped & 1) ? 1 : 0;
     }
+    pkl_guestdbg_install(); // the restore mapped the memory again
     if (!g_restore_pending.exchange(false)) {
         return;
     }
