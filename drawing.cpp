@@ -267,6 +267,9 @@ static void read_denise_line_queue(void)
 
 static void denise_thread(void *v)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(denise_thread);
+#endif
 	denise_thread_state = 1;
 	while(denise_thread_state == 1) {
 		read_denise_line_queue();

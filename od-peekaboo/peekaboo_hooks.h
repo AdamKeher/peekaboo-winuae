@@ -47,6 +47,9 @@ void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int
 /* custom.cpp: a line's BPLCON1 as its line state records it, for WinUAE's fast line drawing; with
  * PKC_KNOB_BPLCON1_SCROLL off, no scroll (od-peekaboo/api.cpp). */
 void peekaboo_hook_bplcon1_line(unsigned short *bplcon1);
+/* drawing.cpp, denise_thread(): the Denise thread's first line. It keeps to a core of its own in
+ * the emulator thread's L3 cache (od-peekaboo/affinity.cpp, F44). */
+void peekaboo_hook_denise_thread(void);
 #endif
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)

@@ -20,6 +20,11 @@ void pkl_log(int level, const char* text, size_t len);
 /* The same, formatted, at PKC_LOG_* `level`. */
 void pkl_logf(int level, const char* format, ...);
 
+/* affinity.cpp: keeps the calling thread to one logical processor of each core in the L3 cache
+ * the emulator thread started on, so it and the Denise thread, which both call it, run on two
+ * cores of one L3 (F44). */
+void pkl_affinity_this_thread(void);
+
 /* api.cpp: sets last_error() and returns `status`. */
 PkcStatus pkl_fail(PkcStatus status, const char* text);
 

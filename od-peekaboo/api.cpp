@@ -538,6 +538,7 @@ void apply_input(void)
 
 void emulator_thread_main(void)
 {
+    pkl_affinity_this_thread(); // with the Denise thread: two cores of one L3 (affinity.cpp, F44)
     std::vector<char*> argv;
     for (std::string& arg : g_args) {
         argv.push_back(arg.data());
