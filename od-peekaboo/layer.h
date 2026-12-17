@@ -71,7 +71,7 @@ void pkl_stops_resumed(void);   // emulator thread: a park returned
 void pkl_stops_frame_end(void); // emulator thread
 bool pkl_stop_hit(void* rec, size_t cap, size_t* needed, PkcStatus* status);
 void pkl_cancel_trace(void);
-bool pkl_console_command(const char* command, std::string& out);
+bool pkl_console_command(const char* command, std::string& out, bool machine);
 PkcStatus pkl_trace_enable(bool on);
 void pkl_trace_clear(void);
 PkcStatus pkl_trace_read(uint32_t index, uint64_t* cursor, void* records, size_t cap,

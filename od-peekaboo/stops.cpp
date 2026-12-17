@@ -1001,11 +1001,14 @@ void pkl_stops_resumed(void)
     }
 }
 
+static void run_deferred(void);
+
 void pkl_stops_frame_end(void)
 {
     g_frames++;
     g_trace_frame_begin = g_trace_frame_end;
     g_trace_frame_end = g_trace_pos;
+    run_deferred();
     pkl_stops_resumed();
 }
 
@@ -1047,14 +1050,36 @@ void pkl_cancel_trace(void)
     g_rearm = true;
 }
 
+// F36: console commands that arm a trace, made before the first run built the machine (PuAE's
+// exists from load: run_until's `f <pc> <pc+1>` at boot). WinUAE's console takes them at the
+// first frame end, as the API's own kinds are armed then.
+static std::vector<std::string> g_deferred;
+
+static bool arms_a_trace(const char* c)
+{
+    return c[0] == 't' || c[0] == 'z' ||
+           (c[0] == 'f' && (c[1] == ' ' || c[1] == 'i' || c[1] == 'x' || c[1] == 'u'));
+}
+
 // The console, with PuAE's fx and fu (1540, 1550), which WinUAE 6.1 lacks: true when the
-// command was one of them (`out` its answer). Every other command first gets the address of the
-// instruction after the PC, which the console's z steps to (the console's own register dump
-// would set it, and its loop never runs here).
-bool pkl_console_command(const char* command, std::string& out)
+// command was one of them (`out` its answer), or one held for the machine (F36). Every other
+// command first gets the address of the instruction after the PC, which the console's z steps to
+// (the console's own register dump would set it, and its loop never runs here).
+
+bool pkl_console_command(const char* command, std::string& out, bool machine)
 {
     while (*command == ' ') {
         command++;
+    }
+    if (!machine) {
+        if (!arms_a_trace(command)) {
+            return false;
+        }
+        if (!(command[0] == 'f' && (command[1] == 'x' || command[1] == 'u'))) {
+            g_deferred.push_back(command);
+            out.clear();
+            return true;
+        }
     }
     if (command[0] == 'f' && (command[1] == 'x' || command[1] == 'u') &&
         (command[2] == ' ' || command[2] == 0)) {
@@ -1086,6 +1111,23 @@ bool pkl_console_command(const char* command, std::string& out)
     peekaboo_debug_set_nextpc(next_pc(m68k_getpc()));
     g_rearm = true; // a console trace (t, z, fi, f <lo> <hi>) runs from the next run
     return false;
+}
+
+static void run_deferred(void)
+{
+    if (g_deferred.empty()) {
+        return;
+    }
+    for (const std::string& c : g_deferred) {
+        char sink[512];
+        size_t n = 0;
+        if (c[0] == 'z') {
+            peekaboo_debug_set_nextpc(next_pc(m68k_getpc()));
+        }
+        pkl_debug_command(c.c_str(), sink, sizeof(sink), &n);
+    }
+    g_deferred.clear();
+    g_rearm = true;
 }
 
 // ---- Streams -----------------------------------------------------------------------------------
@@ -1177,6 +1219,7 @@ void pkl_watch_log_clear(void)
 void pkl_stops_forget(void)
 {
     g_debug.clear();
+    g_deferred.clear();
     for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam}) {
         own->id = 0;
     }

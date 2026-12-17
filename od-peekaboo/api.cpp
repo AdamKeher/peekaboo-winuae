@@ -44,6 +44,8 @@
 #include "layer.h"
 #include "peekaboo_version.h"
 
+extern void draw_denise_line_queue_flush(void); // drawing.cpp
+
 #include <unistd.h>
 
 #include <algorithm>
@@ -133,7 +135,9 @@ std::vector<uint8_t> g_restore_audio;       // Paula's block at the save
 // replays it, so the tracer runs while the capture is armed.
 std::atomic<bool> g_capture_armed{false};
 std::vector<uint8_t> g_capture;             // the newest capture, padded to state_size
-PkcFrameStart g_frame_start{};              // where it was taken; seq 0: none yet
+PkcFrameStart g_frame_start{};              // line 0's cycle; the capture's seq (0: none yet)
+uint16_t g_fs_custom[2][256] = {};          // the custom registers at the newest frame start, [1]
+int g_fs_custom_seen = 0;                   // the one before; how many of the two exist
 uint64_t g_capture_seq = 0;
 bool g_capture_traced = false;              // emulator thread: the capture turned the tracer on
 
@@ -165,6 +169,7 @@ PkcStop g_stop{};
 
 // ---- Output -------------------------------------------------------------------------------------
 
+bool g_redraw = false;          // pkl_frame_present() is redraw()'s, not a frame end's
 std::vector<uint8_t> g_pixels;   // written by the emulator thread, read while the host owns
 PkcFrame g_frame{};
 PkcDisplayGeometry g_geometry{}; // what pkl_frame_present handed over, from the buffer
@@ -704,6 +709,9 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.snapshot_mask = bit(PKC_SNAP_MEMORY_MAP) | bit(PKC_SNAP_DRIVE) |
                         bit(PKC_SNAP_DISPLAY_GEOMETRY) | bit(PKC_SNAP_FRAME_START) |
                         bit(PKC_SNAP_FRAME_START_STATE);
+    // Phase 2 group 3: the frame-start registers, and the picture shown again (redraw).
+    out.snapshot_mask |= bit(PKC_SNAP_FRAME_START_CUSTOM);
+    out.flags |= PKC_CAP_REDRAW;
     // Phase 2 group 1 (debugger.cpp).
     out.snapshot_mask |= bit(PKC_SNAP_CPU) | bit(PKC_SNAP_CPU_EXT) | bit(PKC_SNAP_CIA) |
                          bit(PKC_SNAP_CUSTOM) | bit(PKC_SNAP_BEAM) | bit(PKC_SNAP_MACHINE);
@@ -1216,7 +1224,22 @@ PkcStatus unsupported(const char* what)
 }
 
 PkcStatus api_get_config(PkcCore*, uint32_t, char*, size_t, size_t*) { return unsupported("get_config"); }
-PkcStatus api_redraw(PkcCore*) { return unsupported("redraw"); }
+bool machine_built(void);
+
+PkcStatus api_redraw(PkcCore* core)
+{
+    if (PkcStatus s = check(core, "redraw"); s != PKC_OK) {
+        return s;
+    }
+    if (!machine_built() || g_pixels.empty()) {
+        return fail(PKC_E_STATE, "redraw: no frame shown yet");
+    }
+    draw_denise_line_queue_flush(); // a stop through gdb_server_stop() skips debug_1's flush
+    g_redraw = true;
+    show_screen(0, 0);
+    g_redraw = false;
+    return PKC_OK;
+}
 // The machine as the host owns it: none yet (configured, not run: the file is still to be read),
 // one (parked), or none at all.
 enum class Machine { None, Pending, Running };
@@ -1894,6 +1917,23 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
         memcpy(rec, &out, sizeof(out));
         return PKC_OK;
     }
+    case PKC_SNAP_FRAME_START_CUSTOM: {
+        // uint16_t[256]: index 0 the newest frame start, 1 the one before.
+        if (index > 1) {
+            return fail(PKC_E_ARGUMENT, "get_snapshot: frame start 0 or 1");
+        }
+        if (needed) {
+            *needed = sizeof(g_fs_custom[0]);
+        }
+        if (!rec || cap < sizeof(g_fs_custom[0])) {
+            return fail(PKC_E_BUFFER, "get_snapshot: buffer too small");
+        }
+        if (int(index) >= g_fs_custom_seen) {
+            return fail(PKC_E_NOT_FOUND, "get_snapshot: no such frame start yet");
+        }
+        memcpy(rec, g_fs_custom[index], sizeof(g_fs_custom[0]));
+        return PKC_OK;
+    }
     case PKC_SNAP_STOP_HIT: {
         PkcStatus status = PKC_OK;
         pkl_stop_hit(rec, cap, needed, &status);
@@ -1981,11 +2021,15 @@ PkcStatus api_debug_command(PkcCore* core, const char* command, char* out, size_
     if (!command || (!out && cap)) {
         return fail(PKC_E_ARGUMENT, "debug_command: no command or buffer");
     }
-    if (PkcStatus s = machine_stopped(core, "debug_command"); s != PKC_OK) {
+    if (PkcStatus s = check(core, "debug_command"); s != PKC_OK) {
         return s;
     }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "debug_command: not configured");
+    }
+    const bool machine = machine_built();
     std::string own;
-    if (pkl_console_command(command, own)) {
+    if (pkl_console_command(command, own, machine)) {
         if (cap) {
             const size_t n = std::min(own.size(), cap - 1);
             memcpy(out, own.data(), n);
@@ -1995,6 +2039,10 @@ PkcStatus api_debug_command(PkcCore* core, const char* command, char* out, size_
             }
         }
         return PKC_OK;
+    }
+    if (!machine) {
+        return fail(PKC_E_STATE, "debug_command: the machine is built by the first run (until "
+                                 "then only t, z, f, fi, fx and fu, which wait for it)");
     }
     return pkl_debug_command(command, out, cap, needed);
 }
@@ -2139,7 +2187,8 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
         g_capture_armed.store(value != 0);
         if (!value) {
             g_capture.clear();
-            g_frame_start = PkcFrameStart{};
+            g_frame_start.icount = 0;
+            g_frame_start.seq = 0;
         }
         return PKC_OK;
     default:
@@ -2313,7 +2362,9 @@ void pkl_frame_present(const struct unix_video_frame* frame)
     }
     const int res = currprefs.gfx_resolution;
     const int vres = currprefs.gfx_vresolution;
-    g_frame.frame = g_frames + 1; // the frame that is ending
+    if (!g_redraw) {
+        g_frame.frame = g_frames + 1; // the frame that is ending
+    }
     g_frame.refresh_hz = float(vblank_hz);
     g_frame.format = PKC_PIXEL_XRGB8888;
     g_frame.flags = 0;
@@ -2340,10 +2391,16 @@ void pkl_frame_present(const struct unix_video_frame* frame)
     // The picture PuAE would hand over (picture.cpp), cut from WinUAE's buffer: its first pixel
     // is beam position `ox` (pixels of 1 << res to a lores pixel) on row `oy` (rows of 1 << vres
     // to a line), and what lies outside it is black.
+    static PklPicture last;
     PklPicture pic;
-    pkl_picture_frame(pic);
-    if (pic.repeat && !g_pixels.empty()) {
-        return; // PuAE's old_frame: the last picture again while a resolution change settles
+    if (g_redraw) {
+        pic = last; // redraw: the window worked out when the last frame was shown
+    } else {
+        pkl_picture_frame(pic);
+        if (pic.repeat && !g_pixels.empty()) {
+            return; // PuAE's old_frame: the last picture again while a resolution change settles
+        }
+        last = pic;
     }
     const int wm = pic.width_multiplier;
     const int wmu = 1 << res;
@@ -2484,6 +2541,22 @@ void peekaboo_hook_frame_end(void)
 // on wasn't recorded.
 void peekaboo_hook_frame_start(void)
 {
+    // PuAE's 0440: line 0's colour clock, every frame (the capture's seq names a capture alone).
+    g_frame_start.size = sizeof(PkcFrameStart);
+    g_frame_start.cycle = uint32_t(get_cycles() / CYCLE_UNIT);
+    // PuAE's 1410: the custom registers as last written, the set/clear ones as they stand, at
+    // this frame start and the one before (get_register_state replays a frame's writes on it).
+    memcpy(g_fs_custom[1], g_fs_custom[0], sizeof(g_fs_custom[0]));
+    for (int i = 0; i < 256; i++) {
+        g_fs_custom[0][i] = custom_storage[i].value;
+    }
+    g_fs_custom[0][0x096 >> 1] = dmacon;
+    g_fs_custom[0][0x09a >> 1] = intena;
+    g_fs_custom[0][0x09c >> 1] = intreq;
+    g_fs_custom[0][0x09e >> 1] = adkcon;
+    if (g_fs_custom_seen < 2) {
+        g_fs_custom_seen++;
+    }
     if (!g_capture_armed.load()) {
         if (g_capture_traced) {
             set_cpu_tracer(false);
@@ -2503,8 +2576,6 @@ void peekaboo_hook_frame_start(void)
         g_capture.clear();
         return;
     }
-    g_frame_start.size = sizeof(PkcFrameStart);
-    g_frame_start.cycle = uint32_t(get_cycles() / CYCLE_UNIT);
     g_frame_start.icount = 0;
     g_frame_start.seq = ++g_capture_seq;
 }
@@ -2525,7 +2596,8 @@ void peekaboo_hook_state_restored(void)
     pkl_sound_set_pending(g_restore_audio.data(), g_restore_audio.size());
     // The capture held is of the timeline left behind; the next is taken once the tracer is back.
     g_capture.clear();
-    g_frame_start = PkcFrameStart{};
+    g_frame_start.icount = 0;
+    g_frame_start.seq = 0;
     pkl_media_forget();
     {
         std::lock_guard<std::mutex> lock(g_audio_mutex);
