@@ -65,6 +65,12 @@ BusRecord g_bus[kBusRing];
 uint64_t g_bus_count = 0;
 uint32_t g_bus_generation = 0;
 
+// PKC_STREAM_IDLE: Bartman's idle marks (bartman.cpp), PuAE's 0480 ring.
+constexpr uint64_t kIdleRing = 256;
+PkcIdleRecord g_idle[kIdleRing];
+uint64_t g_idle_count = 0;
+uint32_t g_idle_generation = 0;
+
 constexpr uint64_t kBplptRing = 512;
 constexpr uint64_t kSprptRing = 256;
 PkcBplptRecord g_bplpt[kBplptRing];
@@ -268,6 +274,18 @@ void peekaboo_hook_bus_error(unsigned int addr, bool read, bool ins, int size)
     r.frame = vsync_counter;
     r.cycle = cck_now();
     g_bus_count++;
+}
+
+// UaeLib(88, 5, start): debug_start_idle (1) or debug_stop_idle (0), at the beam (bartman.cpp).
+void pkl_idle_record(bool start)
+{
+    PkcIdleRecord& r = g_idle[g_idle_count % kIdleRing];
+    r.cycle = cck_now();
+    r.vpos = uint16_t(pkl_beam_line());
+    r.hpos = uint16_t(current_hpos());
+    r.start = start ? 1 : 0;
+    r.pad[0] = r.pad[1] = r.pad[2] = 0;
+    g_idle_count++;
 }
 
 void peekaboo_hook_copper_insn(unsigned int ip, unsigned int ir0, unsigned int ir1)
@@ -482,6 +500,9 @@ PkcStatus pkl_events_read(uint32_t kind, uint64_t* cursor, void* records, size_t
     case PKC_STREAM_BUS:
         return read_ring(g_bus, kBusRing, g_bus_count, g_bus_generation, cursor, records, cap,
                          info);
+    case PKC_STREAM_IDLE:
+        return read_ring(g_idle, kIdleRing, g_idle_count, g_idle_generation, cursor, records, cap,
+                         info);
     default:
         return read_ring(g_irq, kIrqRing, g_irq_count, g_irq_generation, cursor, records, cap,
                          info);
@@ -516,6 +537,10 @@ void pkl_events_clear(uint32_t kind)
     case PKC_STREAM_BUS:
         g_bus_count = 0;
         g_bus_generation++;
+        break;
+    case PKC_STREAM_IDLE:
+        g_idle_count = 0;
+        g_idle_generation++;
         break;
     default:
         g_irq_count = 0;

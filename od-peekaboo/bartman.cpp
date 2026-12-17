@@ -7,7 +7,7 @@
  * one), only the boot ROM (PKC_KNOB_FORCE_BOOT_ROM, boot_rom_uae=full) and uaelib's case 88 (one
  * hook line in uaelib.cpp). Command 4 registers a bitmap, palette, copper list or the like (a
  * 50-byte struct on the guest's stack, so its fields are copied at the call), 6 unregisters one by
- * address, 5 marks idle (PKC_STREAM_IDLE, which the fork doesn't have yet: ignored).
+ * address, 5 marks the start or end of idle time (PKC_STREAM_IDLE, events.cpp; PuAE's 0480).
  *
  * The registry is PuAE's: 256 slots, a registration at an address already held overwrites it, and
  * a generation moves on every change. PKC_SNAP_DEBUG_RESOURCES serves it,
@@ -99,7 +99,7 @@ uae_u32 peekaboo_hook_uaelib_barto(TrapContext* ctx, uae_u32 command, uae_u32 ar
     } else if (command == kUnregister) {
         unregister_resource(arg);
     } else if (command == kSetIdle) {
-        // PKC_STREAM_IDLE isn't on the fork yet.
+        pkl_idle_record(arg != 0); // PKC_STREAM_IDLE (events.cpp)
     }
     return 0;
 }

@@ -766,6 +766,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_REG_WRITE) | bit(PKC_STREAM_IRQ);
     out.stream_mask |= bit(PKC_STREAM_BUS); // every bus error (events.cpp)
     out.stream_mask |= bit(PKC_STREAM_AUDIO);      // Paula's channels (paula.cpp)
+    out.stream_mask |= bit(PKC_STREAM_IDLE);       // Bartman's idle marks (events.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_AUDIO_FILTER);
     // Bartman's uaelib gateway (bartman.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DEBUG_GATE) | bit(PKC_SNAP_DEBUG_RESOURCES);
@@ -2375,6 +2376,7 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
     case PKC_STREAM_BPLPT:
     case PKC_STREAM_SPRPT:
     case PKC_STREAM_COPPER:
+    case PKC_STREAM_IDLE:
     case PKC_STREAM_DISK_DMA:
     case PKC_STREAM_DISK_WRITE:
         return PKC_OK; // always recorded, as PuAE records them
@@ -2447,6 +2449,7 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
     case PKC_STREAM_SPRPT:
     case PKC_STREAM_BLIT:
     case PKC_STREAM_COPPER:
+    case PKC_STREAM_IDLE:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
@@ -2523,6 +2526,7 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
     case PKC_STREAM_SPRPT:
     case PKC_STREAM_BLIT:
     case PKC_STREAM_COPPER:
+    case PKC_STREAM_IDLE:
         pkl_events_clear(kind);
         return PKC_OK;
     case PKC_STREAM_DISK_DMA: // the payload arena too

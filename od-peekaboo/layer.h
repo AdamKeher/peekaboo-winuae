@@ -84,6 +84,9 @@ void pkl_fault_bus_hit(int rule, uint32_t addr, int size, int rwi, uint32_t valu
 PkcStatus pkl_fault_last(void* rec, size_t cap, size_t* needed);
 bool pkl_fault_injecting(void);
 
+/* events.cpp: PKC_STREAM_IDLE, Bartman's idle marks (PuAE's 0480). */
+void pkl_idle_record(bool start);
+
 /* bartman.cpp: Bartman's uaelib gateway (PuAE's 0350-0370). */
 void pkl_bartman_clear(void);
 bool pkl_bartman_force_boot_rom(void);
