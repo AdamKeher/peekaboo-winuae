@@ -25,6 +25,19 @@ void pkl_logf(int level, const char* format, ...);
  * cores of one L3 (F44). */
 void pkl_affinity_this_thread(void);
 
+/* events.cpp: the line now, as PuAE numbers it. WinUAE steps vpos at colour clock 1, so its
+ * clock 0 still has the old line's number; PuAE's clock 0 is the new line's first (F45). Every
+ * beam stamp the host gets goes through this. */
+uint32_t pkl_beam_line(void);
+/* Back: the WinUAE vpos of PuAE's (line, hpos), for a stop at a beam position. */
+int pkl_winuae_vpos(int line, int hpos);
+
+/* dma.cpp: PKC_SNAP_DMA_RECORD (index 0 the last whole frame, 1 the one filling) and
+ * PKC_KNOB_DEBUG_DMA, from WinUAE's DMA record. */
+PkcStatus pkl_dma_record(uint32_t index, void* rec, size_t cap, size_t* needed);
+void pkl_dma_set(int64_t mode);
+int64_t pkl_dma_get(void);
+
 /* api.cpp: sets last_error() and returns `status`. */
 PkcStatus pkl_fail(PkcStatus status, const char* text);
 

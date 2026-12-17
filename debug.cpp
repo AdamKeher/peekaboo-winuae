@@ -9824,4 +9824,12 @@ const struct memwatch_node *peekaboo_debug_watch_hit(void)
 {
 	return &mwhit;
 }
+/* od-peekaboo/dma.cpp, PKC_SNAP_DMA_RECORD: the DMA record's ring (NULL until record_dma_reset(1)),
+   its length, and the record record_dma_next_cycle fills next. */
+struct dma_rec *peekaboo_dma_record(int *count, int *next)
+{
+	*count = NR_DMA_REC_MAX;
+	*next = dma_record_cycle;
+	return dma_record_data;
+}
 #endif

@@ -8617,4 +8617,12 @@ void peekaboo_drawing_bplcon1_update(void)
 	draw_denise_line_queue_flush();
 	update_bplcon1();
 }
+// od-peekaboo/debugger.cpp (custom.cpp's peek): SPRxDATA/DATB as Denise holds them. Sprite DMA's
+// and the CPU's writes reach it through its line queue, so that is flushed first.
+void peekaboo_drawing_sprite_data(int num, uae_u16 *dataa, uae_u16 *datab)
+{
+	draw_denise_line_queue_flush();
+	*dataa = dspr[num].dataa;
+	*datab = dspr[num].datab;
+}
 #endif

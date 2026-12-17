@@ -1,9 +1,11 @@
 /*
  * events.cpp - Peekaboo's core: the custom register writes and the interrupts the CPU takes,
- * PKC_STREAM_REG_WRITE and PKC_STREAM_IRQ (phase 2 part G; PuAE's 0500, 1590).
+ * PKC_STREAM_REG_WRITE and PKC_STREAM_IRQ (phase 2 part G; PuAE's 0500, 1590), and the bitplane
+ * and sprite pointer writes, PKC_STREAM_BPLPT and SPRPT (the second run's part E).
  *
- * Two position rings, PuAE's sizes: each counts every record since its last clear and keeps the
- * newest (16384 writes, 4096 interrupts), so a reader that remembers where it stopped takes
+ * Position rings, PuAE's sizes: each counts every record since its last clear and keeps the
+ * newest (16384 writes, 4096 interrupts, 512 bitplane and 256 sprite pointers), so a reader
+ * that remembers where it stopped takes
  * each record once, across frames and across a frame cut short by a stop. Recorded always, as
  * PuAE records them: the host reads them without switching them on. All of it on the emulation
  * thread; the API reads while that thread is parked.
@@ -24,6 +26,12 @@
 #include <algorithm>
 #include <cstring>
 
+// custom.cpp's Peekaboo block.
+uae_u16 peekaboo_custom_bplcon0(void);
+uae_u32 peekaboo_custom_bplpt(int num);
+uae_u32 peekaboo_custom_sprpt(int num);
+void peekaboo_custom_ddf(uae_u16* strt, uae_u16* stop);
+
 namespace {
 
 constexpr uint64_t kRegRing = 16384;
@@ -37,6 +45,15 @@ uint32_t g_reg_generation = 0;
 PkcIrqRecord g_irq[kIrqRing];
 uint64_t g_irq_count = 0;
 uint32_t g_irq_generation = 0;
+
+constexpr uint64_t kBplptRing = 512;
+constexpr uint64_t kSprptRing = 256;
+PkcBplptRecord g_bplpt[kBplptRing];
+uint64_t g_bplpt_count = 0;
+uint32_t g_bplpt_generation = 0;
+PkcSprptRecord g_sprpt[kSprptRing];
+uint64_t g_sprpt_count = 0;
+uint32_t g_sprpt_generation = 0;
 
 uint32_t cck_now()
 {
@@ -79,13 +96,71 @@ PkcStatus read_ring(const R* ring, uint64_t size, uint64_t count, uint32_t gener
 
 } // namespace
 
+uint32_t pkl_beam_line(void)
+{
+    int line = vpos;
+    if (current_hpos() == 0 && ++line >= current_maxvpos()) {
+        line = 0;
+    }
+    return uint32_t(line);
+}
+
+int pkl_winuae_vpos(int line, int hpos)
+{
+    if (hpos != 0) {
+        return line;
+    }
+    return line > 0 ? line - 1 : current_maxvpos() - 1;
+}
+
+namespace {
+
+// A BPLxPTL write, as PuAE's custom.c records it: the pointer it makes (the hook comes before
+// the write), with the display registers Agnus fetches by.
+void record_bplpt(int plane, unsigned int value)
+{
+    PkcBplptRecord& r = g_bplpt[g_bplpt_count % kBplptRing];
+    r.vpos = uint16_t(pkl_beam_line());
+    r.plane = uint8_t(plane);
+    r.pad = 0;
+    r.ptr = (peekaboo_custom_bplpt(plane) & 0xFFFF0000u) | (value & 0xFFFEu);
+    r.bplcon0 = peekaboo_custom_bplcon0();
+    peekaboo_custom_ddf(&r.ddfstrt, &r.ddfstop);
+    r.pad2 = 0;
+    r.cycle = cck_now();
+    g_bplpt_count++;
+}
+
+// A SPRxPTL write, with COLOR16-31 as last written (PuAE's adm_record_sprpt).
+void record_sprpt(int sprite, unsigned int value)
+{
+    PkcSprptRecord& r = g_sprpt[g_sprpt_count % kSprptRing];
+    r.vpos = uint16_t(pkl_beam_line());
+    r.sprite = uint8_t(sprite);
+    r.pad = 0;
+    r.ptr = (peekaboo_custom_sprpt(sprite) & 0xFFFF0000u) | (value & 0xFFFEu);
+    r.cycle = cck_now();
+    for (int i = 0; i < 16; i++) {
+        r.colors[i] = custom_storage[(0x1A0 >> 1) + i].value;
+    }
+    g_sprpt_count++;
+}
+
+} // namespace
+
 void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int pc, int copper)
 {
     if (copper == 1) {
         return; // the copper's write: custom_wput_copper's hook has it, with its address
     }
+    const unsigned int reg = addr & 0x1FE;
+    if (reg >= 0x0E0 && reg < 0x100 && (reg & 2)) {
+        record_bplpt(int(reg - 0x0E0) >> 2, value);
+    } else if (reg >= 0x120 && reg < 0x140 && (reg & 2)) {
+        record_sprpt(int(reg - 0x120) >> 2, value);
+    }
     PkcRegWriteRecord& r = g_reg[g_reg_count % kRegRing];
-    r.vpos = uint16_t(vpos);
+    r.vpos = uint16_t(pkl_beam_line());
     r.hpos = uint16_t(current_hpos());
     r.reg = uint16_t(addr & 0x1FE);
     r.value = uint16_t(value);
@@ -109,7 +184,7 @@ PeekabooScope_irq::~PeekabooScope_irq()
     PkcIrqRecord& r = g_irq[g_irq_count % kIrqRing];
     r.level = uint8_t(level);
     r.pad = 0;
-    r.vpos = uint16_t(vpos);
+    r.vpos = uint16_t(pkl_beam_line());
     r.hpos = uint16_t(current_hpos());
     r.intreq = intreq;
     r.intena = intena;
@@ -123,19 +198,38 @@ PeekabooScope_irq::~PeekabooScope_irq()
 PkcStatus pkl_events_read(uint32_t kind, uint64_t* cursor, void* records, size_t cap,
                           PkcStreamInfo* info)
 {
-    if (kind == PKC_STREAM_REG_WRITE) {
+    switch (kind) {
+    case PKC_STREAM_REG_WRITE:
         return read_ring(g_reg, kRegRing, g_reg_count, g_reg_generation, cursor, records, cap,
                          info);
+    case PKC_STREAM_BPLPT:
+        return read_ring(g_bplpt, kBplptRing, g_bplpt_count, g_bplpt_generation, cursor, records,
+                         cap, info);
+    case PKC_STREAM_SPRPT:
+        return read_ring(g_sprpt, kSprptRing, g_sprpt_count, g_sprpt_generation, cursor, records,
+                         cap, info);
+    default:
+        return read_ring(g_irq, kIrqRing, g_irq_count, g_irq_generation, cursor, records, cap,
+                         info);
     }
-    return read_ring(g_irq, kIrqRing, g_irq_count, g_irq_generation, cursor, records, cap, info);
 }
 
 void pkl_events_clear(uint32_t kind)
 {
-    if (kind == PKC_STREAM_REG_WRITE) {
+    switch (kind) {
+    case PKC_STREAM_REG_WRITE:
         g_reg_count = 0;
         g_reg_generation++;
-    } else {
+        break;
+    case PKC_STREAM_BPLPT:
+        g_bplpt_count = 0;
+        g_bplpt_generation++;
+        break;
+    case PKC_STREAM_SPRPT:
+        g_sprpt_count = 0;
+        g_sprpt_generation++;
+        break;
+    default:
         g_irq_count = 0;
         g_irq_generation++;
     }

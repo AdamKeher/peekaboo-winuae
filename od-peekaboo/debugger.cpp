@@ -171,7 +171,7 @@ PkcStatus beam(void* rec, size_t cap, size_t* needed)
     PkcBeam out{};
     out.size = sizeof(out);
     out.cycle = uint32_t(get_cycles() / CYCLE_UNIT); // PuAE's adm_get_beampos: 32 bits of colour clocks
-    out.vpos = vpos;
+    out.vpos = pkl_beam_line();
     out.hpos = current_hpos();
     return put(out, rec, cap, needed);
 }

@@ -175,7 +175,7 @@ void trace_record(uaecptr pc)
     }
     PkcCpuTraceRecord& r = g_trace[size_t(g_trace_pos % kTraceRing)];
     memset(&r, 0, sizeof(r));
-    r.vpos = uint16_t(vpos);
+    r.vpos = uint16_t(pkl_beam_line());
     r.hpos = uint16_t(current_hpos());
     r.pc = pc;
     const uae_u16 opcode = get_word_debug(pc);
@@ -729,7 +729,7 @@ bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
     }
     g_exception_pending = -1;
     if (g_beam.id && !peekaboo_debug_beam(0, 0, 0)) {
-        g_hit.vpos = uint32_t(vpos);
+        g_hit.vpos = pkl_beam_line();
         g_hit.hpos = uint32_t(current_hpos());
         fire(g_beam, PKC_COND_BEAM);
         stop = true;
@@ -847,7 +847,7 @@ void gdb_target_watch_hit(int slot, uaecptr addr, int size, int rwi, uae_u32 sou
     r.value = value;
     r.access = source;
     r.frame = g_frames;
-    r.vpos = uint16_t(vpos);
+    r.vpos = uint16_t(pkl_beam_line());
     r.hpos = uint16_t(current_hpos());
     r.slot = uint8_t(slot);
     r.rwi = uint8_t(rwi);
@@ -926,7 +926,7 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
         if (!machine) {
             return pkl_fail(PKC_E_STATE, "stop_add: no machine");
         }
-        peekaboo_debug_beam(1, int(c.vpos), int(c.hpos));
+        peekaboo_debug_beam(1, pkl_winuae_vpos(int(c.vpos), int(c.hpos)), int(c.hpos));
         break;
     }
     own->id = g_next_id++;

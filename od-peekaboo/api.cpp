@@ -559,7 +559,7 @@ void park(uint32_t reason)
     g_stop.size = sizeof(PkcStop);
     g_stop.reason = reason;
     g_stop.frame = g_frames;
-    g_stop.vpos = uint32_t(vpos);
+    g_stop.vpos = pkl_beam_line();
     g_stop.hpos = current_hpos();
     g_stop.pc = m68k_getpc();
     g_stop.cycle = uint64_t(get_cycles() / CYCLE_UNIT);
@@ -764,6 +764,9 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.snapshot_mask |= bit(PKC_SNAP_HOSTIO);
     out.stream_mask |= bit(PKC_STREAM_SERIAL_OUT);
     out.stream_mask |= bit(PKC_STREAM_REG_WRITE) | bit(PKC_STREAM_IRQ);
+    out.stream_mask |= bit(PKC_STREAM_BPLPT) | bit(PKC_STREAM_SPRPT); // part E (events.cpp)
+    out.snapshot_mask |= bit(PKC_SNAP_DMA_RECORD);                     // part E (dma.cpp)
+    out.knob_mask |= uint64_t(1) << PKC_KNOB_DEBUG_DMA;
     out.flags |= PKC_CAP_CLIPBOARD | PKC_CAP_CLIPBOARD_IFF;
     out.snapshot_mask |= bit(PKC_SNAP_CLIPBOARD);
     out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
@@ -2040,6 +2043,12 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
     case PKC_SNAP_MEMORY_MAP:
         (void)index;
         return pkl_memory_map(rec, cap, needed);
+    case PKC_SNAP_DMA_RECORD:
+        // By pointer, valid until the next run, as PuAE's (dma.cpp).
+        if (PkcStatus s = machine_stopped(core, "get_snapshot"); s != PKC_OK) {
+            return s;
+        }
+        return pkl_dma_record(index, rec, cap, needed);
     case PKC_SNAP_DRIVE:
         return pkl_drive_snapshot(index, rec, cap, needed);
     case PKC_SNAP_DISPLAY_GEOMETRY: {
@@ -2289,6 +2298,11 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
         return pkl_trace_enable((config->flags & PKC_STREAM_ENABLE) != 0);
     case PKC_STREAM_MEMWATCH:
         return PKC_OK; // a LOG watch records as it is added
+    case PKC_STREAM_REG_WRITE:
+    case PKC_STREAM_IRQ:
+    case PKC_STREAM_BPLPT:
+    case PKC_STREAM_SPRPT:
+        return PKC_OK; // always recorded, as PuAE records them
     default:
         return unsupported("stream_config (this kind)");
     }
@@ -2322,6 +2336,8 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
         return pkl_watch_log_read(cursor, records, cap, info);
     case PKC_STREAM_REG_WRITE:
     case PKC_STREAM_IRQ:
+    case PKC_STREAM_BPLPT:
+    case PKC_STREAM_SPRPT:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
@@ -2375,6 +2391,8 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
         return PKC_OK;
     case PKC_STREAM_REG_WRITE:
     case PKC_STREAM_IRQ:
+    case PKC_STREAM_BPLPT:
+    case PKC_STREAM_SPRPT:
         pkl_events_clear(kind);
         return PKC_OK;
     default:
@@ -2483,6 +2501,12 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
             g_frame_start.seq = 0;
         }
         return PKC_OK;
+    case PKC_KNOB_DEBUG_DMA:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        pkl_dma_set(value);
+        return PKC_OK;
     case PKC_KNOB_CLIPBOARD_SHARING:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_set: no such index");
@@ -2546,6 +2570,12 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
             return fail(PKC_E_ARGUMENT, "knob_get: no such index");
         }
         *value = pkl_clipboard_sharing() ? 1 : 0;
+        return PKC_OK;
+    case PKC_KNOB_DEBUG_DMA:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_get: no such index");
+        }
+        *value = pkl_dma_get();
         return PKC_OK;
     default:
         return unsupported("knob_get (this kind)");

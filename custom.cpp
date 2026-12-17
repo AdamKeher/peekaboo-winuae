@@ -13051,12 +13051,27 @@ uae_u16 peekaboo_custom_bplcon0(void)
 {
 	return bplcon0;
 }
+/* od-peekaboo/events.cpp, PKC_STREAM_BPLPT and SPRPT: the pointers, and the fetch window. */
+uae_u32 peekaboo_custom_bplpt(int num)
+{
+	return bplpt[num];
+}
+uae_u32 peekaboo_custom_sprpt(int num)
+{
+	return spr[num].pt;
+}
+void peekaboo_custom_ddf(uae_u16 *strt, uae_u16 *stop)
+{
+	*strt = ddfstrt;
+	*stop = ddfstop;
+}
 #endif
 
 #ifdef PEEKABOO_CORE
 /* Peekaboo's accessor (od-peekaboo/debugger.cpp, a debugger's peek): the registers only hardware
    writes, as custom_wget_1 reads them but with none of its side effects (DMACONR stores nothing,
    VHPOSR doesn't slow the CPU, a write-only register isn't written). 0: this chipset can't. */
+void peekaboo_drawing_sprite_data(int num, uae_u16 *dataa, uae_u16 *datab);
 int peekaboo_custom_peek(uae_u32 offset, uae_u16 *out)
 {
 	int missing = 0;
@@ -13075,7 +13090,22 @@ int peekaboo_custom_peek(uae_u32 offset, uae_u16 *out)
 	case 0x01E: v = INTREQR(); break;
 	case 0x07C: v = DENISEID(&missing); if (missing) return 0; break;
 	case 0x1DA: if (!ecs_agnus) return 0; v = HHPOSR(); break;
-	default: return 0;
+	default:
+		/* SPRxPOS/CTL as sprite DMA or a write left them (Agnus); DATA/DATB Denise's. */
+		if ((offset & 0x1fe) >= 0x140 && (offset & 0x1fe) < 0x180) {
+			int num = ((offset & 0x1fe) - 0x140) >> 3;
+			uae_u16 a, b;
+			if ((offset & 6) == 0) {
+				v = spr[num].pos;
+			} else if ((offset & 6) == 2) {
+				v = spr[num].ctl;
+			} else {
+				peekaboo_drawing_sprite_data(num, &a, &b);
+				v = (offset & 6) == 4 ? a : b;
+			}
+			break;
+		}
+		return 0;
 	}
 	*out = v;
 	return 1;
