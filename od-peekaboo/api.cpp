@@ -767,6 +767,10 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_BUS); // every bus error (events.cpp)
     out.stream_mask |= bit(PKC_STREAM_AUDIO);      // Paula's channels (paula.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_AUDIO_FILTER);
+    // Bartman's uaelib gateway (bartman.cpp)
+    out.snapshot_mask |= bit(PKC_SNAP_DEBUG_GATE) | bit(PKC_SNAP_DEBUG_RESOURCES);
+    out.action_mask |= bit(PKC_ACTION_CLEAR_DEBUG_RESOURCES);
+    out.knob_mask |= uint64_t(1) << PKC_KNOB_FORCE_BOOT_ROM;
     out.stream_mask |= bit(PKC_STREAM_BPLPT) | bit(PKC_STREAM_SPRPT); // part E (events.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DMA_RECORD);                     // part E (dma.cpp)
     out.stream_mask |= bit(PKC_STREAM_CPU_WAIT);                       // part E (cpuwait.cpp)
@@ -941,6 +945,9 @@ PkcStatus write_config(void)
     if (pkl_clipboard_sharing()) {
         text += "; Peekaboo's core: clipboard sharing, run by the boot ROM\n";
         text += "clipboard_sharing=true\nboot_rom_uae=full\n";
+    } else if (pkl_bartman_force_boot_rom()) {
+        text += "; Peekaboo's core: the boot ROM, for Bartman's uaelib calls\n";
+        text += "boot_rom_uae=full\n";
     }
     text += "; Peekaboo's core: the host paces the machine\n";
     text += "warp=true\n";
@@ -2066,6 +2073,13 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
     case PKC_SNAP_CPU_WAIT_FRAME:
         // Index 0 the last whole frame, 1 the frame so far (cpuwait.cpp).
         return pkl_cpu_wait_frame(index, rec, cap, needed);
+    case PKC_SNAP_DEBUG_GATE: // the word at $F0FF60 is read from the machine (bartman.cpp)
+        if (!machine_built()) {
+            return fail(PKC_E_STATE, "get_snapshot: no machine");
+        }
+        return pkl_bartman_gate(rec, cap, needed);
+    case PKC_SNAP_DEBUG_RESOURCES: // Bartman's registry (bartman.cpp)
+        return pkl_bartman_resources(rec, cap, needed);
     case PKC_SNAP_AUDIO_FILTER: // the LED filter and the model (paula.cpp)
         if (!machine_built()) {
             return fail(PKC_E_STATE, "get_snapshot: no machine");
@@ -2653,6 +2667,24 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
         return PKC_OK;
     case PKC_KNOB_GUEST_DEBUG_ARG: // index = the argument register (guestdbg.cpp)
         return pkl_guestdbg_set_arg(index, uint32_t(value));
+    case PKC_KNOB_FORCE_BOOT_ROM:
+        // The boot ROM, and with it uaelib at $F0FF60, in every machine from the next one built
+        // (PuAE: from the next reset). A running machine takes it at its next hard reset.
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        pkl_bartman_set_force_boot_rom(value != 0);
+        switch (machine_kind()) {
+        case Machine::Pending:
+            return write_config();
+        case Machine::Running:
+            if (value != 0) {
+                changed_prefs.boot_rom = 3; // boot_rom_uae=full
+            }
+            return PKC_OK;
+        default:
+            return PKC_OK;
+        }
     case PKC_KNOB_CLIPBOARD_SHARING:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_set: no such index");
@@ -2716,6 +2748,12 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
             return fail(PKC_E_ARGUMENT, "knob_get: no such index");
         }
         *value = pkl_clipboard_sharing() ? 1 : 0;
+        return PKC_OK;
+    case PKC_KNOB_FORCE_BOOT_ROM:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_get: no such index");
+        }
+        *value = pkl_bartman_force_boot_rom() ? 1 : 0;
         return PKC_OK;
     case PKC_KNOB_DEBUG_DMA:
         if (index != 0) {
@@ -2793,6 +2831,9 @@ PkcStatus api_action(PkcCore* core, uint32_t kind, const void*, size_t)
     switch (kind) {
     case PKC_ACTION_CANCEL_TRACE:
         pkl_cancel_trace();
+        return PKC_OK;
+    case PKC_ACTION_CLEAR_DEBUG_RESOURCES: // Bartman's registry emptied (bartman.cpp)
+        pkl_bartman_clear();
         return PKC_OK;
     case PKC_ACTION_FREEZE:
         // The freeze button (WinUAE's AKS_FREEZEBUTTON): the cartridge takes the machine at the

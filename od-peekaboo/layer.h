@@ -84,6 +84,13 @@ void pkl_fault_bus_hit(int rule, uint32_t addr, int size, int rwi, uint32_t valu
 PkcStatus pkl_fault_last(void* rec, size_t cap, size_t* needed);
 bool pkl_fault_injecting(void);
 
+/* bartman.cpp: Bartman's uaelib gateway (PuAE's 0350-0370). */
+void pkl_bartman_clear(void);
+bool pkl_bartman_force_boot_rom(void);
+void pkl_bartman_set_force_boot_rom(bool on);
+PkcStatus pkl_bartman_resources(void* rec, size_t cap, size_t* needed);
+PkcStatus pkl_bartman_gate(void* rec, size_t cap, size_t* needed);
+
 /* paula.cpp: Paula's telemetry (PKC_STREAM_AUDIO; PuAE's 0180/0190) and PKC_SNAP_AUDIO_FILTER. */
 void pkl_audio_trace_enable(bool on);
 PkcStatus pkl_audio_trace_read(uint32_t channel, uint64_t* cursor, void* records, size_t cap,
