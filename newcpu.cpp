@@ -10506,6 +10506,15 @@ void peekaboo_cpu_fake030(uae_u64 *crp, uae_u64 *srp, uae_u32 *tc, uae_u32 *tt0,
 #endif
 
 #ifdef PEEKABOO_CORE
+/* Peekaboo's accessor (od-peekaboo/api.cpp, F42): the restored trace's stopped word, which
+   save_cpu_trace writes as (cputrace.stopped ? 1 : 0) | (regs.stopped ? 2 : 0). */
+int *peekaboo_cpu_trace_stopped(void)
+{
+	return &cputrace.stopped;
+}
+#endif
+
+#ifdef PEEKABOO_CORE
 /* Peekaboo's accessor (od-peekaboo/stops.cpp, PKC_STREAM_CPU_TRACE): an instruction's length in
    words, as the CPU tables have it. */
 int peekaboo_cpu_opcode_words(uae_u16 opcode)

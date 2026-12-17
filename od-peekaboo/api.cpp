@@ -3079,8 +3079,20 @@ void peekaboo_hook_frame_start(void)
 // A savestate is in and the CPU hasn't started on it (m68k_go's reset path). A load hands the
 // machine back here: the frame count is the save's, Paula's block the save's, and what was queued
 // for read_audio belongs to the timeline left behind.
+// newcpu.cpp's Peekaboo block (F42).
+int* peekaboo_cpu_trace_stopped(void);
+
 void peekaboo_hook_state_restored(void)
 {
+    // F42: save_cpu_trace writes the stopped word as bit 0 "in STOP as the traced instruction
+    // began" | bit 1 "in STOP now", and restore_cpu_trace reads it back whole, so the cycle-exact
+    // replay sets regs.stopped to 3 for a CPU waiting in STOP. m68k_resumestopped() moves the PC
+    // past a STOP only for 1 (6 for 2, LPSTOP): the interrupt that ends the wait stacks the STOP's
+    // own address and its RTE runs the STOP again. Bit 0 is what the replay means: 1, or 0 to run
+    // the STOP again, which stops the CPU itself. LPSTOP (68060) as it is (Q5: STOP only).
+    if (int* stopped = peekaboo_cpu_trace_stopped(); currprefs.cpu_model < 68060) {
+        *stopped = (*stopped & 1) ? 1 : 0;
+    }
     if (!g_restore_pending.exchange(false)) {
         return;
     }
