@@ -117,6 +117,8 @@ PkcStatus pkl_pcmcia_get(PkcMediaInfo* info);
 void pkl_pcmcia_frame_end(void);
 // The serial and parallel ports (phase 2 part E, hostio.cpp): the host's requests, once a frame.
 void pkl_hostio_frame_end(void);
+// An IPF this core can't read (no CAPSImg): why, for media_insert; NULL otherwise (media.cpp).
+const char* pkl_media_ipf_refusal(const char* path);
 // Whether the machine is parked inside debug() (a stop), at an instruction boundary.
 bool pkl_parked_in_debugger(void);
 // set_register(PC) at a frame end: written again at the next instruction boundary (stops.cpp).

@@ -45,6 +45,8 @@
 #include "peekaboo_version.h"
 
 extern void draw_denise_line_queue_flush(void);
+// disk.cpp's accessor block: a track's sectors from the image (media_read_track).
+extern int peekaboo_disk_read_track(int num, int track, uae_u8* buf, int buflen);
 // hostio.cpp (no UAE headers): the ports, their status and the serial output.
 extern int peekaboo_hostio_get_status(void* out, int size);
 extern int peekaboo_serial_set_port(const char* name);
@@ -1624,6 +1626,11 @@ PkcStatus api_media_insert(PkcCore* core, uint32_t slot, const PkcMediaRequest* 
         if (g_drive_fitted[n] == 0) {
             return fail(PKC_E_STATE, "media_insert: the drive isn't fitted");
         }
+        if (!(request->flags & PKC_MEDIA_REINSERT)) {
+            if (const char* why = pkl_media_ipf_refusal(request->path)) {
+                return fail(PKC_E_UNSUPPORTED, why);
+            }
+        }
         FloppyLine& f = g_floppy[n];
         if (!(request->flags & PKC_MEDIA_REINSERT)) {
             f.path = forward_slashes(request->path);
@@ -1759,7 +1766,46 @@ PkcStatus api_media_set_flags(PkcCore* core, uint32_t slot, uint32_t flags)
     }
 }
 
-PkcStatus api_media_read_track(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("media_read_track"); }
+// A floppy track's sectors as the image stores them (F17 (a)), as PuAE's adm_read_disk_track and
+// its adapter: read into a buffer of the largest track (22 sectors, HD) and report what came. It
+// reads the image file of the drive the running machine has; the emulator thread is parked.
+PkcStatus api_media_read_track(PkcCore* core, uint32_t slot, uint32_t track, void* buf, size_t cap,
+                               size_t* needed)
+{
+    if (needed) {
+        *needed = 0;
+    }
+    if (PkcStatus s = check(core, "media_read_track"); s != PKC_OK) {
+        return s;
+    }
+    if (!buf && cap != 0) {
+        return fail(PKC_E_ARGUMENT, "media_read_track: no buffer");
+    }
+    if (slot > PKC_MEDIA_DF0 + 3) {
+        return fail(PKC_E_ARGUMENT, "media_read_track: floppies only");
+    }
+    if (machine_kind() != Machine::Running) {
+        return fail(PKC_E_NOT_FOUND, "media_read_track: no machine, so no image in the drive");
+    }
+    constexpr int kLargestTrack = 22 * 512;
+    uae_u8 whole[kLargestTrack];
+    const int got = track > 0x7FFFFFFFu ? -1
+                                        : peekaboo_disk_read_track(int(slot - PKC_MEDIA_DF0),
+                                                                   int(track), whole, kLargestTrack);
+    if (got < 0) {
+        return fail(PKC_E_NOT_FOUND, "media_read_track: no image in the drive, or no such track");
+    }
+    if (needed) {
+        *needed = size_t(got);
+    }
+    if (cap < size_t(got)) {
+        return fail(PKC_E_BUFFER, "media_read_track: the buffer is smaller than the track");
+    }
+    if (got > 0) {
+        memcpy(buf, whole, size_t(got));
+    }
+    return PKC_OK;
+}
 PkcStatus machine_stopped(PkcCore* core, const char* what)
 {
     if (PkcStatus s = check(core, what); s != PKC_OK) {

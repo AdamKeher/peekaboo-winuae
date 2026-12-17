@@ -27,6 +27,9 @@
 #include "peekaboo_core.h"
 
 #include "layer.h"
+#ifdef CAPS
+#include "uae/caps.h"
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -107,6 +110,33 @@ struct Mounted
 Mounted g_mounted[kDrives];
 
 // FNV-1a over the file; 0 for a file that can't be read.
+// An IPF (SPS's "CAPS" container) needs CAPSImg, the Software Preservation Society's library,
+// which WinUAE loads when the first one goes in (caps_win32.cpp: the plugin path, then Common
+// Files\Software Preservation Society on Windows; libcapsimage or CAPSImage.framework elsewhere).
+// Without it WinUAE leaves the drive empty and says so only in its log: media_insert refuses the
+// disk instead, naming the library (Q8 #6). An IPF inside an archive isn't seen here.
+const char* ipf_refusal(const std::string& path)
+{
+    char magic[4] = {};
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        return nullptr;
+    }
+    const size_t got = fread(magic, 1, sizeof(magic), f);
+    fclose(f);
+    if (got != sizeof(magic) || memcmp(magic, "CAPS", 4) != 0) {
+        return nullptr;
+    }
+#ifdef CAPS
+    if (caps_init()) {
+        return nullptr;
+    }
+#endif
+    return "media_insert: an IPF image needs CAPSImg, the Software Preservation Society's IPF "
+           "library (CAPSImg.dll; libcapsimage on Linux, CAPSImage.framework on macOS), which "
+           "this core could not load";
+}
+
 uint64_t file_hash(const std::string& path)
 {
     FILE* f = fopen(path.c_str(), "rb");
@@ -132,6 +162,12 @@ void remember(int n, const std::string& path)
 }
 
 } // namespace
+
+// api.cpp's media_insert before the first run: the same refusal, for the configuration's disk.
+const char* pkl_media_ipf_refusal(const char* path)
+{
+    return path ? ipf_refusal(generic(path)) : nullptr;
+}
 
 void pkl_media_forget(void)
 {
@@ -269,6 +305,9 @@ PkcStatus pkl_media_insert(int n, const char* path, uint32_t flags)
     const std::string p = generic(path);
     if (p.empty()) {
         return pkl_fail(PKC_E_ARGUMENT, "media_insert: no path");
+    }
+    if (const char* why = ipf_refusal(p)) {
+        return pkl_fail(PKC_E_UNSUPPORTED, why);
     }
     pkl_media_want_protection(n, wp ? 1 : 0);
     if (p == currprefs.floppyslots[n].df) {

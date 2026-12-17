@@ -42,8 +42,11 @@ set(PEEKABOO_UPSTREAM_OFF
     # Phase 1 turns these back on, one at a time, each with its Windows side.
     WITH_SLIRP WITH_SANA2 WITH_UAENET_PCAP WITH_BSDSOCKET WITH_MIDI WITH_MIDIEMU WITH_LIBMPEG2
     WITH_NATIVE_HARDDRIVES WITH_NATIVE_CD WITH_NATIVE_SCSI WITH_UAESERIAL WITH_UAENATIVE
-    WITH_CAPS WITH_FLOPPYBRIDGE WITH_CHD WITH_PRINTER_EMULATION WITH_PROWIZARD
+    WITH_FLOPPYBRIDGE WITH_CHD WITH_PRINTER_EMULATION WITH_PROWIZARD
 )
+# On (phase 2 part E, Q8 #6): WITH_CAPS, IPF images through SPS's CAPSImg library, which
+# od-win32/caps/caps_win32.cpp loads when the first one goes in. Without the library
+# media_insert refuses an IPF and names it (od-peekaboo/media.cpp).
 # On: the archivers (zip, 7z, lha, lzx, dms, warp) - extract_archive's (od-peekaboo/services.cpp)
 # and zfile's, which opens archived and packed disk images with them. 7z needs the LZMA SDK,
 # which upstream fetches (WINUAE_LZMA_SDK_FETCH, a pinned SHA-256) into the build directory.
@@ -210,7 +213,7 @@ if(WIN32)
     target_include_directories(peekaboo_core BEFORE PRIVATE "${WINUAE_ROOT}/od-peekaboo/compat/win32")
     target_compile_options(peekaboo_core PRIVATE -UWIN32)
     target_compile_definitions(peekaboo_core PRIVATE ${peekaboo_win32_definitions})
-    target_link_libraries(peekaboo_core PRIVATE ws2_32 winmm)
+    target_link_libraries(peekaboo_core PRIVATE ws2_32 winmm shell32)
 endif()
 
 # Libraries upstream links its executable with, for the features left on.

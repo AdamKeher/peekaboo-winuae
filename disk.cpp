@@ -6475,4 +6475,27 @@ bool peekaboo_disk_forced_write_protect(int num)
 {
 	return num >= 0 && num < MAX_FLOPPY_DRIVES && floppy[num].forcedwrprot;
 }
+/* PuAE's adm_read_disk_track_raw (media_read_track, F17 (a)): one track's sectors as the image
+   stores them, read from the image file; -1 for no image, a live drive or no such track. */
+int peekaboo_disk_read_track(int num, int track, uae_u8 *buf, int buflen)
+{
+	if (num < 0 || num >= MAX_FLOPPY_DRIVES || track < 0 || track >= MAX_TRACKS || !buf || buflen <= 0)
+		return -1;
+	drive *drv = &floppy[num];
+#ifdef FLOPPYBRIDGE
+	if (drv->bridge || drv->filetype == ADF_FLOPPYBRIDGE)
+		return -1;
+#endif
+	/* A disk on its way out or in (a swap) is no image yet, as PuAE answers. */
+	if (!drv->diskfile || drv->dskeject || drv->dskchange_time > 0 || track >= drv->num_tracks)
+		return -1;
+	trackid *tid = &drv->trackdata[track];
+	if (tid->offs < 0)
+		return -1;
+	int toread = 512 * (drv->num_secs > 0 ? drv->num_secs : 11);
+	if (toread > buflen)
+		toread = buflen;
+	zfile_fseek(drv->diskfile, tid->offs, SEEK_SET);
+	return (int)zfile_fread(buf, 1, toread, drv->diskfile);
+}
 #endif
