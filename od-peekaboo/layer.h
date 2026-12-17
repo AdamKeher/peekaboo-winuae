@@ -40,6 +40,9 @@ bool pkl_copper_step_take(uint32_t* ip, uint16_t* ir0, uint16_t* ir1, uint32_t* 
 void pkl_copper_release(void);
 PkcStatus pkl_copper_state(void* rec, size_t cap, size_t* needed);
 
+/* stops.cpp: memwatch off once no watch node is left. */
+void pkl_memwatch_release(void);
+
 /* disklog.cpp: PKC_STREAM_DISK_DMA (payload: the bytes) and PKC_STREAM_DISK_WRITE; the DSKLEN
  * write's PC and source, from the reg_write hook. */
 void pkl_disk_trigger(uint32_t pc, bool copper);

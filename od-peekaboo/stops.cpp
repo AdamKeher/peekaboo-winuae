@@ -109,7 +109,7 @@ std::vector<PkcCpuTraceRecord> g_trace;
 uint64_t g_trace_pos = 0, g_trace_frame_begin = 0, g_trace_frame_end = 0;
 bool g_trace_on = false;
 
-constexpr size_t kWatchLog = 8192;
+constexpr size_t kWatchLog = 65536; // PuAE's 1420 ring
 std::deque<PkcMemwatchRecord> g_watch_log;
 uint64_t g_watch_next = 0; // records drained so far
 uint32_t g_watch_dropped = 0;
@@ -845,11 +845,41 @@ void gdb_target_exception(int nr)
     }
 }
 
+// Memwatch off once no watch node is left (the console's, the API's or the layer's own): while
+// it is on, every DMA word and copper MOVE calls into it, watched or not.
+void pkl_memwatch_release(void)
+{
+    if (!memwatch_enabled || mmu_enabled) {
+        return;
+    }
+    for (int i = 0; i < MEMWATCH_TOTAL; i++) {
+        if (mwnodes[i].size > 0) {
+            return;
+        }
+    }
+    deinitialize_memwatch();
+}
+
 void gdb_target_watch_hit(int slot, uaecptr addr, int size, int rwi, uae_u32 source, uae_u32,
                           uae_u32 value, uae_u32, bool)
 {
     if (slot < 0 || slot >= MEMWATCH_TOTAL || !mwnodes[slot].nobreak) {
         return; // a watch that stops: gdb_target_stopped reads it
+    }
+    // F46: the cycle-exact blitter reports each D write twice, from record_dma_blit() and again
+    // from blit_chipmem_agnus_wput(), on the same cycle; the first (with the fill and line masks)
+    // is the record, as PuAE's 1750 makes it one.
+    static evt_t d_cycle = ~evt_t(0);
+    static uaecptr d_addr = 0;
+    static int d_slot = -1;
+    if (source & (MW_MASK_BLITTER_D_N | MW_MASK_BLITTER_D_L | MW_MASK_BLITTER_D_F)) {
+        const evt_t now = get_cycles();
+        if (now == d_cycle && addr == d_addr && slot == d_slot) {
+            return;
+        }
+        d_cycle = now;
+        d_addr = addr;
+        d_slot = slot;
     }
     if (g_watch_log.size() >= kWatchLog) {
         g_watch_log.pop_front();
@@ -988,6 +1018,7 @@ PkcStatus pkl_stop_remove(uint32_t id, bool machine)
     if (c.kind == PKC_COND_MEMORY) {
         mwnodes[c.slot].size = 0;
         memwatch_setup();
+        pkl_memwatch_release();
         return PKC_OK;
     }
     bpnodes[c.slot].enabled = 0;
