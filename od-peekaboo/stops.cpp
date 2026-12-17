@@ -113,6 +113,8 @@ constexpr size_t kWatchLog = 65536; // PuAE's 1420 ring
 // PKC_KNOB_PROTECT's locks: the memwatch slots they hold (frozen nodes), and the table's size.
 bool g_protect_slot[MEMWATCH_TOTAL] = {};
 uint32_t g_protect_count = 0;
+// PKC_STREAM_SMC's memwatch nodes over the machine's RAM (smc.cpp).
+bool g_smc_slot[MEMWATCH_TOTAL] = {};
 std::deque<PkcMemwatchRecord> g_watch_log;
 uint64_t g_watch_next = 0; // records drained so far
 uint32_t g_watch_dropped = 0;
@@ -130,7 +132,8 @@ bool g_pending_pc_done = false;  // written: the next frame end drops the check 
 
 bool need_check(void)
 {
-    return g_trace_on || g_instructions.id || g_bootblock.id || g_fx || g_fu || g_pending_pc >= 0;
+    return g_trace_on || g_instructions.id || g_bootblock.id || g_fx || g_fu || g_pending_pc >= 0 ||
+           pkl_smc_on();
 }
 
 void fire(Own& own, uint32_t kind)
@@ -455,7 +458,7 @@ void sync(void)
         kept.push_back({foreign_id(PKC_COND_PC, uint32_t(i), sig), foreign_node(i), false, sig});
     }
     for (int i = 0; i < MEMWATCH_TOTAL; i++) {
-        if (mwnodes[i].size <= 0 || watch_owned[i] || g_protect_slot[i]) {
+        if (mwnodes[i].size <= 0 || watch_owned[i] || g_protect_slot[i] || g_smc_slot[i]) {
             continue;
         }
         const std::string sig = watch_sig(i);
@@ -725,6 +728,9 @@ bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
     if (g_trace_on) {
         trace_record(pc);
     }
+    if (pkl_smc_on()) {
+        pkl_smc_exec(pc);
+    }
     if (g_exception_pending >= 0 && g_exception.id) {
         g_hit.vector = uint32_t(g_exception_pending);
         fire(g_exception, PKC_COND_EXCEPTION);
@@ -929,6 +935,75 @@ uint32_t pkl_protect_count(void)
     return g_protect_count;
 }
 
+// PKC_STREAM_SMC: remote, log-only memwatch nodes over each run of RAM banks (chip, slow, fast)
+// for the CPU's data writes, the blitter's D channel and disk DMA; gdb_target_watch_hit hands
+// their writes to smc.cpp. Off gives the slots back.
+PkcStatus pkl_smc_nodes(bool on)
+{
+    for (int i = 0; i < MEMWATCH_TOTAL; i++) {
+        if (g_smc_slot[i]) {
+            mwnodes[i].size = 0;
+            g_smc_slot[i] = false;
+        }
+    }
+    if (!on) {
+        memwatch_setup();
+        pkl_memwatch_release();
+        return PKC_OK;
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> runs; // [start, end)
+    const uint32_t banks = currprefs.address_space_24 ? 256u : 65536u;
+    for (uint32_t b = 0; b < banks; b++) {
+        const addrbank& ab = get_mem_bank(b << 16);
+        if (!(ab.flags & ABFLAG_RAM) || (ab.flags & ABFLAG_ROM)) {
+            continue;
+        }
+        if (!runs.empty() && runs.back().second == (b << 16)) {
+            runs.back().second = (b + 1) << 16;
+        } else {
+            runs.push_back({b << 16, (b + 1) << 16});
+        }
+    }
+    int free_slots = 0;
+    for (int i = 0; i < MEMWATCH_TOTAL; i++) {
+        free_slots += mwnodes[i].size <= 0 ? 1 : 0;
+    }
+    if (runs.empty() || runs.size() > size_t(free_slots)) {
+        memwatch_setup();
+        pkl_memwatch_release();
+        return pkl_fail(PKC_E_STATE, "stream_config: the SMC detector needs a free watch slot a "
+                                     "run of RAM (WinUAE has 20, shared with the watchpoints)");
+    }
+    if (!memwatch_enabled) {
+        initialize_memwatch(0);
+    }
+    int slot = 0;
+    for (const auto& run : runs) {
+        while (mwnodes[slot].size > 0) {
+            slot++;
+        }
+        memwatch_node& m = mwnodes[slot];
+        memset(&m, 0, sizeof(m));
+        m.addr = run.first;
+        m.size = int(run.second - run.first);
+        m.rwi = 2;
+        m.access_mask = MW_MASK_CPU_D_W | MW_MASK_BLITTER_D_N | MW_MASK_BLITTER_D_L |
+                        MW_MASK_BLITTER_D_F | MW_MASK_DISK;
+        m.reg = 0xffffffff;
+        m.pc = 0xffffffff;
+        m.nobreak = 1;
+        m.remote = MW_REMOTE_LOG;
+        g_smc_slot[slot] = true;
+    }
+    memwatch_setup();
+    return PKC_OK;
+}
+
+void pkl_stops_rearm(void)
+{
+    g_rearm = true;
+}
+
 // Memwatch off once no watch node is left (the console's, the API's or the layer's own): while
 // it is on, every DMA word and copper MOVE calls into it, watched or not.
 void pkl_memwatch_release(void)
@@ -964,6 +1039,10 @@ void gdb_target_watch_hit(int slot, uaecptr addr, int size, int rwi, uae_u32 sou
         d_cycle = now;
         d_addr = addr;
         d_slot = slot;
+    }
+    if (g_smc_slot[slot]) {
+        pkl_smc_write(addr, size, value, source); // a write onto RAM, for the SMC detector
+        return;
     }
     if (g_watch_log.size() >= kWatchLog) {
         g_watch_log.pop_front();

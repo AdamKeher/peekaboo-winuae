@@ -770,6 +770,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_BLIT);                           // part E (events.cpp)
     out.stream_mask |= bit(PKC_STREAM_COPPER);
     out.stream_mask |= bit(PKC_STREAM_DISK_DMA) | bit(PKC_STREAM_DISK_WRITE); // (disklog.cpp)
+    out.stream_mask |= bit(PKC_STREAM_SMC);                                   // (smc.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_COPPER);
     out.flags |= PKC_CAP_BLIT_DATA;
     out.snapshot_mask |= bit(PKC_SNAP_CPU_WAIT_FRAME);
@@ -1133,6 +1134,7 @@ PkcStatus api_reset(PkcCore* core, uint32_t kind)
         std::lock_guard<std::mutex> lock(g_input_mutex);
         g_input_resend = true;
     }
+    pkl_smc_forget(); // memory starts over: nothing has run
     switch (kind) {
     case PKC_RESET_HARD:
         uae_reset(1, 0);
@@ -2309,6 +2311,11 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
     switch (kind) {
     case PKC_STREAM_CPU_TRACE:
         return pkl_trace_enable((config->flags & PKC_STREAM_ENABLE) != 0);
+    case PKC_STREAM_SMC: // off forgets what ran
+        if (!machine_built()) {
+            return fail(PKC_E_STATE, "stream_config: no machine");
+        }
+        return pkl_smc_enable((config->flags & PKC_STREAM_ENABLE) != 0);
     case PKC_STREAM_MEMWATCH:
         return PKC_OK; // a LOG watch records as it is added
     case PKC_STREAM_CPU_WAIT:
@@ -2352,6 +2359,11 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_trace_read(index, cursor, records, cap, info);
+    case PKC_STREAM_SMC:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_smc_read(cursor, records, cap, info);
     case PKC_STREAM_MEMWATCH:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
@@ -2430,6 +2442,9 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
     switch (kind) {
     case PKC_STREAM_CPU_TRACE:
         pkl_trace_clear();
+        return PKC_OK;
+    case PKC_STREAM_SMC: // the findings; what ran is kept
+        pkl_smc_clear();
         return PKC_OK;
     case PKC_STREAM_MEMWATCH:
         pkl_watch_log_clear();
@@ -3121,6 +3136,7 @@ void peekaboo_hook_state_restored(void)
     if (!g_restore_pending.exchange(false)) {
         return;
     }
+    pkl_smc_forget(); // another memory: nothing of it has run
     g_frames = g_restore_frames;
     // F24: WinUAE's restore (custom_reset) puts the beam at the end of the last line, hpos 0, and
     // runs line 0's start again; a frame-start state was taken inside line 0's hsync handler. The

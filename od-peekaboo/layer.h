@@ -44,6 +44,18 @@ PkcStatus pkl_copper_state(void* rec, size_t cap, size_t* needed);
 void pkl_memwatch_release(void);
 PkcStatus pkl_protect_set(const void* data, size_t len);
 uint32_t pkl_protect_count(void);
+/* stops.cpp: the SMC detector's memwatch nodes over RAM; debug()'s per-instruction check
+ * re-armed at the next run (need_check changed). */
+PkcStatus pkl_smc_nodes(bool on);
+void pkl_stops_rearm(void);
+/* smc.cpp: PKC_STREAM_SMC, PuAE's 1510 self-modifying code detector. */
+bool pkl_smc_on(void);
+void pkl_smc_forget(void);
+void pkl_smc_exec(uint32_t pc);
+void pkl_smc_write(uint32_t addr, int size, uint32_t v, uint32_t source);
+PkcStatus pkl_smc_enable(bool on);
+PkcStatus pkl_smc_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
+void pkl_smc_clear(void);
 
 /* disklog.cpp: PKC_STREAM_DISK_DMA (payload: the bytes) and PKC_STREAM_DISK_WRITE; the DSKLEN
  * write's PC and source, from the reg_write hook. */

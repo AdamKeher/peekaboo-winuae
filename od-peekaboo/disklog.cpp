@@ -10,6 +10,7 @@
  * PuAE's 1800 does. The DSKLEN write's PC and source come from the reg_write hook
  * (pkl_disk_trigger). drive_write_adf_amigados() calls PEEKABOO_HOOK(disk_write, drive, track).
  */
+// clang-format off: WinUAE's headers need this order.
 #include "sysconfig.h"
 #include "sysdeps.h"
 
@@ -18,6 +19,7 @@
 #include "custom.h"
 #include "events.h"
 #include "newcpu.h"
+// clang-format on
 
 #include "layer.h"
 #include "peekaboo_core.h"
@@ -27,14 +29,14 @@
 #include <cstring>
 
 // disk.cpp's Peekaboo block: the transfer's registers and drive dr's head, as DSKLEN_2 starts it.
-void peekaboo_disk_dma_info(int dr, int* direction, uae_u32* pt, int* dsklen, int* cyl,
-                            int* side, int* mfmpos, int* dsksync, int* turbo);
+void peekaboo_disk_dma_info(int dr, int* direction, uae_u32* pt, int* dsklen, int* cyl, int* side,
+                            int* mfmpos, int* dsksync, int* turbo);
 
 namespace {
 
-constexpr uint64_t kDmaRing = 256;          // PuAE's ADM_MAX_DISK_DMA_EVENTS
-constexpr uint32_t kArenaBytes = 1u << 20;  // ADM_DISK_ARENA_BYTES
-constexpr uint32_t kPayloadMax = 16384;     // ADM_DISK_PAYLOAD_MAX
+constexpr uint64_t kDmaRing = 256;         // PuAE's ADM_MAX_DISK_DMA_EVENTS
+constexpr uint32_t kArenaBytes = 1u << 20; // ADM_DISK_ARENA_BYTES
+constexpr uint32_t kPayloadMax = 16384;    // ADM_DISK_PAYLOAD_MAX
 constexpr uint64_t kWriteRing = 64;
 static_assert(sizeof(PkcDiskDmaRecord) == 52, "PuAE's adm_disk_dma_event_t");
 static_assert(sizeof(PkcDiskWriteRecord) == 8, "PuAE's adm_disk_write_ev_t");
@@ -54,10 +56,7 @@ PkcDiskWriteRecord g_write[kWriteRing];
 uint64_t g_write_count = 0;
 uint32_t g_write_generation = 0;
 
-uint32_t cck_now()
-{
-    return uint32_t(get_cycles() / CYCLE_UNIT);
-}
+uint32_t cck_now() { return uint32_t(get_cycles() / CYCLE_UNIT); }
 
 template <class R>
 PkcStatus read_ring(const R* ring, uint64_t size, uint64_t count, uint32_t generation,
