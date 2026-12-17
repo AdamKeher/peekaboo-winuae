@@ -30,6 +30,16 @@ void pkl_affinity_this_thread(void);
  * beam stamp the host gets goes through this. */
 uint32_t pkl_beam_line(void);
 
+/* events.cpp: the copper (PKC_STREAM_COPPER, PKC_COND_COPPER's step and hold, PKC_SNAP_COPPER).
+ * The list starts each frame in COP1; a step is armed by stop_add and taken by the stop check;
+ * the hold ends as the next run starts. */
+void pkl_copper_frame_start(void);
+void pkl_copper_step_arm(bool on);
+bool pkl_copper_step_take(uint32_t* ip, uint16_t* ir0, uint16_t* ir1, uint32_t* vpos,
+                          uint32_t* hpos);
+void pkl_copper_release(void);
+PkcStatus pkl_copper_state(void* rec, size_t cap, size_t* needed);
+
 /* events.cpp: PKC_STREAM_BLIT's words (PKC_STREAM_BLIT_DATA) on or off, and read back. */
 void pkl_blit_data_enable(bool on);
 size_t pkl_blit_data(uint64_t offset, void* buf, size_t count);

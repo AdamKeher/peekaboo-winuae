@@ -19,6 +19,7 @@
 #include "events.h"
 #include "newcpu.h"
 #include "blitter.h"
+#include "debug.h"
 
 #include "peekaboo_core.h"
 #include "peekaboo_hooks.h"
@@ -80,6 +81,20 @@ constexpr uint32_t kBlitDataSlots = 1u << 19;
 constexpr uint32_t kBlitDataMaxPerBlit = 131072;
 std::vector<PkcBlitWord> g_blit_data;
 uint32_t g_blit_data_pos = 0;
+
+// The copper's instructions, as PuAE's adm_record_copper_exec: word 1's address, both words,
+// the list (1 COP1, 2 COP2: a MOVE to COPJMPx changes it; the frame starts in COP1).
+constexpr uint64_t kCopperRing = 16384;
+static_assert(sizeof(PkcCopperRecord) == 20, "PuAE's adm_copper_exec_event_t");
+PkcCopperRecord g_cop[kCopperRing];
+uint64_t g_cop_count = 0;
+uint32_t g_cop_generation = 0;
+uint8_t g_cop_list = 1;
+// A copper step (PuAE's 1480): armed, then the instruction that completes stops the machine and
+// holds the copper until the next run.
+bool g_cop_step_armed = false;
+bool g_cop_step_pending = false; // hit, not yet seen by the stop check
+PkcCopperState g_cop_state{};
 
 uint32_t cck_now()
 {
@@ -218,6 +233,90 @@ PeekabooScope_irq::~PeekabooScope_irq()
 }
 
 int peekaboo_blit_data_on = 0;
+int peekaboo_copper_held = 0;
+
+void peekaboo_hook_copper_insn(unsigned int ip, unsigned int ir0, unsigned int ir1)
+{
+    PkcCopperRecord& r = g_cop[g_cop_count % kCopperRing];
+    r.vpos = uint16_t(pkl_beam_line());
+    r.hpos = uint16_t(current_hpos());
+    r.addr = uint32_t(ip - 4);
+    r.word1 = uint16_t(ir0);
+    r.word2 = uint16_t(ir1);
+    r.list = g_cop_list;
+    r.pad[0] = r.pad[1] = r.pad[2] = 0;
+    r.cycle = cck_now();
+    g_cop_count++;
+    if (!(ir0 & 1)) {
+        const unsigned int reg = ir0 & 0x1FE;
+        if (reg == 0x088) {
+            g_cop_list = 1;
+        } else if (reg == 0x08A) {
+            g_cop_list = 2;
+        }
+    }
+    if (g_cop_step_armed) {
+        g_cop_step_armed = false;
+        g_cop_step_pending = true;
+        peekaboo_copper_held = 1;
+        g_cop_state.held = 1;
+        g_cop_state.step_hit = 1;
+        g_cop_state.ip = r.addr;
+        g_cop_state.ir0 = r.word1;
+        g_cop_state.ir1 = r.word2;
+        g_cop_state.vpos = r.vpos;
+        g_cop_state.hpos = r.hpos;
+        debug_remote_interrupt(); // the stop check, at the next instruction boundary
+    }
+}
+
+void pkl_copper_frame_start(void)
+{
+    g_cop_list = 1;
+}
+
+void pkl_copper_step_arm(bool on)
+{
+    g_cop_step_armed = on;
+    g_cop_step_pending = false;
+    if (on) {
+        g_cop_state.step_hit = 0;
+    }
+}
+
+bool pkl_copper_step_take(uint32_t* ip, uint16_t* ir0, uint16_t* ir1, uint32_t* vpos,
+                          uint32_t* hpos)
+{
+    if (!g_cop_step_pending) {
+        return false;
+    }
+    g_cop_step_pending = false;
+    *ip = g_cop_state.ip;
+    *ir0 = g_cop_state.ir0;
+    *ir1 = g_cop_state.ir1;
+    *vpos = g_cop_state.vpos;
+    *hpos = g_cop_state.hpos;
+    return true;
+}
+
+void pkl_copper_release(void)
+{
+    peekaboo_copper_held = 0;
+    g_cop_state.held = 0;
+}
+
+PkcStatus pkl_copper_state(void* rec, size_t cap, size_t* needed)
+{
+    if (needed) {
+        *needed = sizeof(PkcCopperState);
+    }
+    if (!rec || cap < sizeof(PkcCopperState)) {
+        return pkl_fail(PKC_E_ARGUMENT, "get_snapshot: the record is too small");
+    }
+    g_cop_state.size = sizeof(PkcCopperState);
+    memcpy(rec, &g_cop_state, sizeof(PkcCopperState));
+    return PKC_OK;
+}
 
 void peekaboo_hook_blit_start(void)
 {
@@ -319,6 +418,9 @@ PkcStatus pkl_events_read(uint32_t kind, uint64_t* cursor, void* records, size_t
                           PkcStreamInfo* info)
 {
     switch (kind) {
+    case PKC_STREAM_COPPER:
+        return read_ring(g_cop, kCopperRing, g_cop_count, g_cop_generation, cursor, records, cap,
+                         info);
     case PKC_STREAM_BLIT: {
         const PkcStatus s = read_ring(g_blit, kBlitRing, g_blit_count, g_blit_generation, cursor,
                                       records, cap, info);
@@ -345,6 +447,11 @@ PkcStatus pkl_events_read(uint32_t kind, uint64_t* cursor, void* records, size_t
 void pkl_events_clear(uint32_t kind)
 {
     switch (kind) {
+    case PKC_STREAM_COPPER:
+        g_cop_count = 0;
+        g_cop_generation++;
+        g_cop_list = 1;
+        break;
     case PKC_STREAM_BLIT:
         g_blit_count = 0;
         g_blit_generation++;

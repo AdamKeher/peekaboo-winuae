@@ -768,6 +768,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.snapshot_mask |= bit(PKC_SNAP_DMA_RECORD);                     // part E (dma.cpp)
     out.stream_mask |= bit(PKC_STREAM_CPU_WAIT);                       // part E (cpuwait.cpp)
     out.stream_mask |= bit(PKC_STREAM_BLIT);                           // part E (events.cpp)
+    out.stream_mask |= bit(PKC_STREAM_COPPER);
+    out.snapshot_mask |= bit(PKC_SNAP_COPPER);
     out.flags |= PKC_CAP_BLIT_DATA;
     out.snapshot_mask |= bit(PKC_SNAP_CPU_WAIT_FRAME);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_DEBUG_DMA;
@@ -2047,6 +2049,8 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
     case PKC_SNAP_MEMORY_MAP:
         (void)index;
         return pkl_memory_map(rec, cap, needed);
+    case PKC_SNAP_COPPER:
+        return pkl_copper_state(rec, cap, needed);
     case PKC_SNAP_CPU_WAIT_FRAME:
         // Index 0 the last whole frame, 1 the frame so far (cpuwait.cpp).
         return pkl_cpu_wait_frame(index, rec, cap, needed);
@@ -2316,6 +2320,7 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
     case PKC_STREAM_IRQ:
     case PKC_STREAM_BPLPT:
     case PKC_STREAM_SPRPT:
+    case PKC_STREAM_COPPER:
         return PKC_OK; // always recorded, as PuAE records them
     default:
         return unsupported("stream_config (this kind)");
@@ -2370,6 +2375,7 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
     case PKC_STREAM_BPLPT:
     case PKC_STREAM_SPRPT:
     case PKC_STREAM_BLIT:
+    case PKC_STREAM_COPPER:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
@@ -2426,6 +2432,7 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
     case PKC_STREAM_BPLPT:
     case PKC_STREAM_SPRPT:
     case PKC_STREAM_BLIT:
+    case PKC_STREAM_COPPER:
         pkl_events_clear(kind);
         return PKC_OK;
     default:
@@ -3009,6 +3016,7 @@ void peekaboo_hook_frame_end(void)
 void peekaboo_hook_frame_start(void)
 {
     pkl_cpu_wait_frame_start(); // the frame's CPU waits kept whole (cpuwait.cpp)
+    pkl_copper_frame_start();   // the copper starts the frame in COP1
     // PuAE's 0440: line 0's colour clock, every frame (the capture's seq names a capture alone).
     g_frame_start.size = sizeof(PkcFrameStart);
     g_frame_start.cycle = uint32_t(get_cycles() / CYCLE_UNIT);

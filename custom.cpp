@@ -9233,6 +9233,9 @@ static void process_copper(struct rgabuf *r)
 			record_copper(cop_state.ip - 2, cop_state.ip, cop_state.ir[0], cop_state.ir[1], agnus_hpos, vpos);
 		}
 #endif
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(copper_insn, cop_state.ip, cop_state.ir[0], cop_state.ir[1]);
+#endif
 	}
 
 	if (cop_state.strobe) {
@@ -9294,6 +9297,9 @@ static void alloc_copper_cycle_dummy(void)
 
 static void generate_copper(void)
 {
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(copper_held)) return;
+#endif
 	bool dma = is_copper_dma(true);
 	bool odd_cycle = (agnus_hpos & 1) == COPPER_CYCLE_POLARITY;
 	bool ena_odd = odd_cycle && dma && check_rga_free_slot_in();

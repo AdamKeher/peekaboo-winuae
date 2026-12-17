@@ -63,7 +63,7 @@ struct Own
     uint32_t id = 0; // 0: none
     PkcStopCond c{};
 };
-Own g_instructions, g_bootblock, g_exception, g_beam;
+Own g_instructions, g_bootblock, g_exception, g_beam, g_copper;
 uint32_t g_next_id = 1;
 
 uint32_t g_insn_executed = 0;  // INSTRUCTIONS: checked so far
@@ -734,6 +734,20 @@ bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
         fire(g_beam, PKC_COND_BEAM);
         stop = true;
     }
+    if (g_copper.id) {
+        uint32_t ip = 0, v = 0, h = 0;
+        uint16_t ir0 = 0, ir1 = 0;
+        if (pkl_copper_step_take(&ip, &ir0, &ir1, &v, &h)) {
+            // Where the copper's instruction ran, not where the CPU stopped (PuAE's 1480).
+            g_hit.copper_ip = ip;
+            g_hit.copper_ir0 = ir0;
+            g_hit.copper_ir1 = ir1;
+            g_hit.vpos = v;
+            g_hit.hpos = h;
+            fire(g_copper, PKC_COND_COPPER);
+            stop = true;
+        }
+    }
     if (g_instructions.id) {
         g_insn_executed++;
         const bool at = pc == g_instructions.c.addr;
@@ -860,7 +874,8 @@ void gdb_target_watch_hit(int slot, uaecptr addr, int size, int rwi, uae_u32 sou
 uint64_t pkl_stop_cond_mask(void)
 {
     return bit(PKC_COND_PC) | bit(PKC_COND_MEMORY) | bit(PKC_COND_INSTRUCTIONS) |
-           bit(PKC_COND_BOOTBLOCK) | bit(PKC_COND_EXCEPTION) | bit(PKC_COND_BEAM);
+           bit(PKC_COND_BOOTBLOCK) | bit(PKC_COND_EXCEPTION) | bit(PKC_COND_BEAM) |
+           bit(PKC_COND_COPPER);
 }
 
 PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
@@ -899,6 +914,7 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
     Own* own = c.kind == PKC_COND_INSTRUCTIONS ? &g_instructions
                : c.kind == PKC_COND_BOOTBLOCK  ? &g_bootblock
                : c.kind == PKC_COND_EXCEPTION  ? &g_exception
+               : c.kind == PKC_COND_COPPER     ? &g_copper
                                                : &g_beam;
     if (own->id) {
         return pkl_fail(PKC_E_STATE, "stop_add: one condition of each kind");
@@ -918,6 +934,12 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
             return pkl_fail(PKC_E_ARGUMENT, "stop_add: no vectors");
         }
         g_exception_pending = -1;
+        break;
+    case PKC_COND_COPPER:
+        if (!machine) {
+            return pkl_fail(PKC_E_STATE, "stop_add: no machine");
+        }
+        pkl_copper_step_arm(true); // the next instruction the copper completes
         break;
     default: // PKC_COND_BEAM
         if (int32_t(c.vpos) < 0) {
@@ -939,10 +961,13 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
 
 PkcStatus pkl_stop_remove(uint32_t id, bool machine)
 {
-    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam}) {
+    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper}) {
         if (own->id == id && id) {
             if (own == &g_beam && machine) {
                 peekaboo_debug_beam(1, -1, -1);
+            }
+            if (own == &g_copper) {
+                pkl_copper_step_arm(false);
             }
             own->id = 0;
             return PKC_OK;
@@ -979,7 +1004,7 @@ PkcStatus pkl_stop_list(uint32_t* ids, PkcStopCond* conds, size_t cap, size_t* c
         sync();
     }
     std::vector<std::pair<uint32_t, PkcStopCond>> all;
-    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam}) {
+    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper}) {
         if (own->id) {
             PkcStopCond c = own->c;
             if (own == &g_instructions) {
@@ -1009,6 +1034,7 @@ PkcStatus pkl_stop_list(uint32_t* ids, PkcStopCond* conds, size_t cap, size_t* c
 // debugger checks each instruction while anything needs it (re-armed after the park returns).
 void pkl_stops_before_run(void)
 {
+    pkl_copper_release(); // a copper step's hold lasts until the next run
     g_fired = 0;
     g_condition = 0;
     g_cond_kind = 0;
@@ -1267,9 +1293,11 @@ void pkl_stops_forget(void)
     g_pending_pc_done = false;
     g_debug.clear();
     g_deferred.clear();
-    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam}) {
+    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper}) {
         own->id = 0;
     }
+    pkl_copper_step_arm(false);
+    pkl_copper_release();
     g_fx = false;
     g_fu = 0;
     g_have_hit = g_have_watch_run = false;

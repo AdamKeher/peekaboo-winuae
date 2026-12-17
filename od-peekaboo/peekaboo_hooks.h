@@ -68,6 +68,16 @@ static inline void peekaboo_hook_blit_write(unsigned int addr, unsigned int w)
         peekaboo_blit_word(addr, w);
     }
 }
+/* custom.cpp, process_copper(): copper_insn as an instruction's second word is in (a MOVE has
+ * written), ip past it; generate_copper() returns at once while copper_held: a copper step has
+ * stopped the copper until the next run (od-peekaboo/events.cpp, PKC_STREAM_COPPER and
+ * PKC_COND_COPPER, PuAE's 1480). */
+void peekaboo_hook_copper_insn(unsigned int ip, unsigned int ir0, unsigned int ir1);
+extern int peekaboo_copper_held;
+static inline bool peekaboo_hook_copper_held(void)
+{
+    return peekaboo_copper_held != 0;
+}
 extern int peekaboo_cw_on, peekaboo_cw_kind;
 void peekaboo_cw_wait(unsigned int type);
 void peekaboo_cw_access(void);
