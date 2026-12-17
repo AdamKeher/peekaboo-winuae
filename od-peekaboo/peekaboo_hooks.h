@@ -44,6 +44,9 @@ void peekaboo_hook_serial_out(int c);
 /* custom.cpp: a custom register written. custom_wput_1 passes copper_access (1: the copper's,
  * which its own hook in custom_wput_copper has, with 2 and the copper's address). */
 void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int pc, int copper);
+/* custom.cpp: a line's BPLCON1 as its line state records it, for WinUAE's fast line drawing; with
+ * PKC_KNOB_BPLCON1_SCROLL off, no scroll (od-peekaboo/api.cpp). */
+void peekaboo_hook_bplcon1_line(unsigned short *bplcon1);
 #endif
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)
@@ -63,6 +66,18 @@ struct PeekabooScope_zfile_list
 /* irq: newcpu.cpp's do_interrupt, around each Exception(nr + 24): made with the level, the PC
  * and SR the interrupt finds, and at the end the handler's first instruction (od-peekaboo/
  * events.cpp, PKC_STREAM_IRQ; PuAE's 1590). */
+/* bplcon1_scroll: drawing.cpp's update_bplcon1(), which works out the shifter's delays from
+ * Denise's BPLCON1: with PKC_KNOB_BPLCON1_SCROLL off it sees no scroll, and the register keeps
+ * its value when the scope ends (PuAE's adm_set_bplcon1_scroll, from ENGINE9000). */
+struct PeekabooScope_bplcon1_scroll
+{
+    explicit PeekabooScope_bplcon1_scroll(unsigned short* bplcon1);
+    ~PeekabooScope_bplcon1_scroll();
+    PeekabooScope_bplcon1_scroll(const PeekabooScope_bplcon1_scroll&) = delete;
+    PeekabooScope_bplcon1_scroll& operator=(const PeekabooScope_bplcon1_scroll&) = delete;
+    unsigned short* reg;
+    unsigned short kept;
+};
 struct PeekabooScope_irq
 {
     explicit PeekabooScope_irq(int level);

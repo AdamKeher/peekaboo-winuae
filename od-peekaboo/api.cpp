@@ -42,6 +42,7 @@
 #include "peekaboo_core.h"
 
 #include "layer.h"
+#include "peekaboo_hooks.h"
 #include "peekaboo_version.h"
 
 extern void draw_denise_line_queue_flush(void);
@@ -50,6 +51,7 @@ extern void draw_denise_line_queue_flush(void);
 extern int debug_bpl_mask, debug_bpl_mask_one;
 extern uae_u32 debug_sprite_mask;
 extern int audio_channel_mask;
+extern void peekaboo_drawing_bplcon1_update(void);
 // disk.cpp's accessor block: a track's sectors from the image (media_read_track).
 extern int peekaboo_disk_read_track(int num, int track, uae_u8* buf, int buflen);
 // hostio.cpp (no UAE headers): the ports, their status and the serial output.
@@ -755,7 +757,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.knob_mask = uint64_t(1) << PKC_KNOB_STATE_CAPTURE;
     out.knob_mask |= uint64_t(1) << PKC_KNOB_CLIPBOARD_SHARING;
     out.knob_mask |= (uint64_t(1) << PKC_KNOB_BITPLANE_MASK) | (uint64_t(1) << PKC_KNOB_SPRITE_MASK) |
-                     (uint64_t(1) << PKC_KNOB_AUDIO_CHANNEL_MASK);
+                     (uint64_t(1) << PKC_KNOB_AUDIO_CHANNEL_MASK) |
+                     (uint64_t(1) << PKC_KNOB_BPLCON1_SCROLL);
     out.flags |= PKC_CAP_HOST_PORTS;
     out.snapshot_mask |= bit(PKC_SNAP_HOSTIO);
     out.stream_mask |= bit(PKC_STREAM_SERIAL_OUT);
@@ -2382,6 +2385,44 @@ PkcStatus api_stream_payload(PkcCore*, uint32_t, uint64_t, void*, size_t, size_t
 // collision and priority words). Bits 16 and up are the vs command's override of ECS Denise's
 // superhires sprites 4 to 7, a hardware quirk, not a mask: they stay clear, so every sprite
 // shown is upstream's default, 0xffff.
+// PKC_KNOB_BPLCON1_SCROLL: BPLCON1's scroll used (the default) or seen as none, by both of
+// WinUAE's ways to draw a line (drawing.cpp's and custom.cpp's hooks). A change is applied at the
+// next frame end, on the emulator thread (g_bplcon1_dirty).
+static bool g_bplcon1_scroll = true;
+static std::atomic<bool> g_bplcon1_dirty{false};
+
+} // namespace
+
+// The hooks themselves are the upstream files' to call: outside the anonymous namespace.
+PeekabooScope_bplcon1_scroll::PeekabooScope_bplcon1_scroll(unsigned short* bplcon1)
+    : reg(bplcon1), kept(*bplcon1)
+{
+    if (!g_bplcon1_scroll) {
+        *reg = 0;
+    }
+}
+
+PeekabooScope_bplcon1_scroll::~PeekabooScope_bplcon1_scroll()
+{
+    *reg = kept;
+}
+
+void peekaboo_hook_bplcon1_line(unsigned short* bplcon1)
+{
+    if (!g_bplcon1_scroll) {
+        *bplcon1 = 0;
+    }
+}
+
+namespace {
+
+static void bplcon1_frame_end(void)
+{
+    if (g_bplcon1_dirty.exchange(false)) {
+        peekaboo_drawing_bplcon1_update();
+    }
+}
+
 static uint32_t sprite_mask_bits(uint32_t mask)
 {
     uint32_t bits = 0;
@@ -2419,6 +2460,15 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
             return fail(PKC_E_ARGUMENT, "knob_set: no such index");
         }
         audio_channel_mask = int(value & 0x0F);
+        return PKC_OK;
+    case PKC_KNOB_BPLCON1_SCROLL:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        if (g_bplcon1_scroll != (value != 0)) {
+            g_bplcon1_scroll = value != 0;
+            g_bplcon1_dirty.store(true);
+        }
         return PKC_OK;
     case PKC_KNOB_STATE_CAPTURE:
         if (index != 0) {
@@ -2464,10 +2514,13 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
     case PKC_KNOB_BITPLANE_MASK:
     case PKC_KNOB_SPRITE_MASK:
     case PKC_KNOB_AUDIO_CHANNEL_MASK:
+    case PKC_KNOB_BPLCON1_SCROLL:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_get: no such index");
         }
-        if (kind == PKC_KNOB_BITPLANE_MASK) {
+        if (kind == PKC_KNOB_BPLCON1_SCROLL) {
+            *value = g_bplcon1_scroll ? 1 : 0;
+        } else if (kind == PKC_KNOB_BITPLANE_MASK) {
             *value = debug_bpl_mask & 0xFF;
         } else if (kind == PKC_KNOB_AUDIO_CHANNEL_MASK) {
             *value = audio_channel_mask & 0x0F;
@@ -2837,6 +2890,7 @@ void peekaboo_hook_frame_end(void)
     pkl_media_hold_protection();
     pkl_pcmcia_frame_end();
     pkl_hostio_frame_end();
+    bplcon1_frame_end();
     // Warp mode draws one frame in ten when the machine isn't cycle-exact (warpmode() in
     // inputdevice.cpp). The host needs every frame: the core is in warp only so that WinUAE
     // doesn't wait for real time.

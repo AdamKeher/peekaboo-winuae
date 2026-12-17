@@ -10741,6 +10741,9 @@ static bool draw_line_fast(int ldv, uaecptr bplptp[8], bool addbpl)
 
 	l->color0 = aga_mode ? agnus_colors.color_regs_aga[0] : agnus_colors.color_regs_ecs[0];
 	l->bplcon1 = bplcon1 & bc1mask;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(bplcon1_line, &l->bplcon1);
+#endif
 	l->fetchmode_size = fetchmode_size;
 	l->fetchstart_mask = fetchstart_mask;
 	draw_denise_bitplane_line_fast_queue(dvp, nextline_how, l);
@@ -10800,6 +10803,9 @@ static void storelinestate(void)
 	l->cnt = displayresetcnt;
 	l->bplcon0 = bplcon0;
 	l->bplcon1 = bplcon1 & bc1mask;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(bplcon1_line, &l->bplcon1);
+#endif
 	l->bplcon2 = bplcon2;
 	l->ddfstrt = ddfstrt;
 	l->ddfstop = ddfstop;

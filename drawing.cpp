@@ -2984,6 +2984,9 @@ static void update_genlock(void)
 
 static void update_bplcon1(void)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK_SCOPE(bplcon1_scroll, &bplcon1_denise);
+#endif
 	if (!aga_mode) {
 		if (ecs_denise && (reswitch_unalign == 1 || reswitch_unalign < 0)) {
 			return;
@@ -8601,3 +8604,14 @@ void draw_denise_line_queue_flush(void)
 
 	}
 }
+
+#ifdef PEEKABOO_CORE
+// Peekaboo's core (od-peekaboo/api.cpp, PKC_KNOB_BPLCON1_SCROLL): the shifter's delays worked out
+// again from BPLCON1 as it stands, so a change of the knob shows from the next line drawn
+// rather than at the program's next BPLCON1 write. At a frame end, with Denise's queue flushed.
+void peekaboo_drawing_bplcon1_update(void)
+{
+	draw_denise_line_queue_flush();
+	update_bplcon1();
+}
+#endif
