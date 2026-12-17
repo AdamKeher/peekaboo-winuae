@@ -774,6 +774,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.flags |= PKC_CAP_BLIT_DATA;
     out.snapshot_mask |= bit(PKC_SNAP_CPU_WAIT_FRAME);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_DEBUG_DMA;
+    out.knob_mask |= uint64_t(1) << PKC_KNOB_PROTECT; // (frozen memwatch nodes, stops.cpp)
     out.flags |= PKC_CAP_CLIPBOARD | PKC_CAP_CLIPBOARD_IFF;
     out.snapshot_mask |= bit(PKC_SNAP_CLIPBOARD);
     out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
@@ -2654,11 +2655,35 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
         }
         *value = pkl_dma_get();
         return PKC_OK;
+    case PKC_KNOB_PROTECT: // how many locks the table holds
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_get: no such index");
+        }
+        if (!machine_built()) {
+            return fail(PKC_E_STATE, "knob_get: no machine");
+        }
+        *value = int64_t(pkl_protect_count());
+        return PKC_OK;
     default:
         return unsupported("knob_get (this kind)");
     }
 }
-PkcStatus api_knob_set_block(PkcCore*, uint32_t, uint32_t, const void*, size_t) { return unsupported("knob_set_block"); }
+PkcStatus api_knob_set_block(PkcCore*, uint32_t kind, uint32_t index, const void* data, size_t len)
+{
+    if (kind != PKC_KNOB_PROTECT) {
+        return unsupported("knob_set_block (this kind)");
+    }
+    if (index != 0) {
+        return fail(PKC_E_ARGUMENT, "knob_set_block: no such index");
+    }
+    if (len && !data) {
+        return fail(PKC_E_ARGUMENT, "knob_set_block: no data");
+    }
+    if (!machine_built()) {
+        return fail(PKC_E_STATE, "knob_set_block: no machine");
+    }
+    return pkl_protect_set(data, len);
+}
 PkcStatus api_knob_get_block(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("knob_get_block"); }
 PkcStatus api_rev_get_icount(PkcCore*, uint64_t*) { return unsupported("rev_get_icount"); }
 PkcStatus api_rev_set_icount(PkcCore*, uint64_t) { return unsupported("rev_set_icount"); }

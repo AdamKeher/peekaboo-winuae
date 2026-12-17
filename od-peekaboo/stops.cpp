@@ -110,6 +110,9 @@ uint64_t g_trace_pos = 0, g_trace_frame_begin = 0, g_trace_frame_end = 0;
 bool g_trace_on = false;
 
 constexpr size_t kWatchLog = 65536; // PuAE's 1420 ring
+// PKC_KNOB_PROTECT's locks: the memwatch slots they hold (frozen nodes), and the table's size.
+bool g_protect_slot[MEMWATCH_TOTAL] = {};
+uint32_t g_protect_count = 0;
 std::deque<PkcMemwatchRecord> g_watch_log;
 uint64_t g_watch_next = 0; // records drained so far
 uint32_t g_watch_dropped = 0;
@@ -452,7 +455,7 @@ void sync(void)
         kept.push_back({foreign_id(PKC_COND_PC, uint32_t(i), sig), foreign_node(i), false, sig});
     }
     for (int i = 0; i < MEMWATCH_TOTAL; i++) {
-        if (mwnodes[i].size <= 0 || watch_owned[i]) {
+        if (mwnodes[i].size <= 0 || watch_owned[i] || g_protect_slot[i]) {
             continue;
         }
         const std::string sig = watch_sig(i);
@@ -843,6 +846,87 @@ void gdb_target_exception(int nr)
         g_exception_pending = nr;
         debug_remote_interrupt();
     }
+}
+
+// PKC_KNOB_PROTECT: the whole table replaced; an empty one disarms it. Each lock is a frozen
+// memwatch node over its range for CPU data writes and the copper's: memwatch_func() drops a
+// write to a BLOCK range (returns 0) and splices a SET's value into one (val_enabled). The nodes
+// are remote, so savestates leave them out, as the host's locks live outside the machine.
+// Against PuAE's table: they share WinUAE's 20 watch slots with the watchpoints; where two locks
+// overlap the lower slot decides (PuAE: a BLOCK wins); the copper's write to a BLOCK register
+// still lands (custom_wput_copper keeps its value), a SET one is forced.
+PkcStatus pkl_protect_set(const void* data, size_t len)
+{
+    if (len % sizeof(PkcProtect) != 0) {
+        return pkl_fail(PKC_E_ARGUMENT, "knob_set_block: PkcProtect records");
+    }
+    const size_t n = len / sizeof(PkcProtect);
+    std::vector<PkcProtect> table(n);
+    if (n) {
+        memcpy(table.data(), data, len);
+    }
+    sync();
+    int free_slots = 0;
+    for (int i = 0; i < MEMWATCH_TOTAL; i++) {
+        free_slots += (mwnodes[i].size <= 0 || g_protect_slot[i]) ? 1 : 0;
+    }
+    size_t need = 0;
+    for (const PkcProtect& p : table) {
+        need += p.length != 0 ? 1 : 0;
+    }
+    if (need > size_t(free_slots)) {
+        return pkl_fail(PKC_E_STATE, "knob_set_block: more locks than free watch slots (WinUAE "
+                                     "has 20, shared with the watchpoints)");
+    }
+    for (int i = 0; i < MEMWATCH_TOTAL; i++) {
+        if (g_protect_slot[i]) {
+            mwnodes[i].size = 0;
+            mwnodes[i].frozen = 0;
+            g_protect_slot[i] = false;
+        }
+    }
+    if (need && !memwatch_enabled) {
+        initialize_memwatch(0);
+    }
+    // BLOCKs first, so that where a BLOCK and a SET overlap the BLOCK has the lower slot.
+    int slot = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (const PkcProtect& p : table) {
+            if (p.length == 0 || (pass == 0) != (p.mode != PKC_PROTECT_SET)) {
+                continue;
+            }
+            while (mwnodes[slot].size > 0) {
+                slot++;
+            }
+            memwatch_node& m = mwnodes[slot];
+            memset(&m, 0, sizeof(m));
+            m.addr = p.addr;
+            m.size = int(p.length);
+            m.rwi = 2;
+            m.access_mask = MW_MASK_CPU_D_W | MW_MASK_COPPER;
+            m.reg = 0xffffffff;
+            m.pc = 0xffffffff;
+            m.frozen = 1;
+            if (p.mode == PKC_PROTECT_SET) {
+                const uint32_t width = p.width == 1 || p.width == 2 || p.width == 4 ? p.width : 4;
+                m.val_enabled = 1;
+                m.val = width == 4 ? p.value : p.value & ((1u << (width * 8)) - 1u);
+                m.val_mask = 0xffffffff;
+                m.val_size = int(width);
+            }
+            m.remote = MW_REMOTE_LOG; // not saved in states (debug.cpp's state save skips them)
+            g_protect_slot[slot] = true;
+        }
+    }
+    g_protect_count = uint32_t(n);
+    memwatch_setup();
+    pkl_memwatch_release();
+    return PKC_OK;
+}
+
+uint32_t pkl_protect_count(void)
+{
+    return g_protect_count;
 }
 
 // Memwatch off once no watch node is left (the console's, the API's or the layer's own): while
