@@ -415,10 +415,17 @@ PkcStatus pkl_assemble(uint32_t addr, const char* text, uint16_t* words, size_t 
 PkcStatus pkl_debug_command(const char* command, char* out, size_t cap, size_t* needed)
 {
     std::string text;
+    const uaecptr pc_before = m68k_getpc();
     {
         std::string buf(cap > 1 ? cap : 1 << 16, '\0');
         debug_parser(command, buf.data(), uae_u32(buf.size()));
         text.assign(buf.c_str());
+    }
+    // F47: a PC the command wrote (`r PC`, `g addr`) at a frame end, where a cycle-exact CPU is
+    // mid-instruction, is written again at the next boundary, as set_register's is (F40): the rest
+    // of the instruction in flight would otherwise refill the prefetch from the new address.
+    if (m68k_getpc() != pc_before && !pkl_parked_in_debugger()) {
+        pkl_stops_pending_pc(uint32_t(m68k_getpc()));
     }
     if (cap) {
         const size_t n = std::min(text.size(), cap - 1);
