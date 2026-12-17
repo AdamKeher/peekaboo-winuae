@@ -732,6 +732,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.media_mask |= 1u << PKC_MEDIA_CARTRIDGE;
     out.action_mask |= bit(PKC_ACTION_FREEZE);
     out.features |= PKC_FEATURE_CARTRIDGE;
+    out.media_mask |= 1u << PKC_MEDIA_PCMCIA;
+    out.features |= PKC_FEATURE_PCMCIA;
     out.flags |= PKC_CAP_MEDIA_FLAGS;
     out.flags |= PKC_CAP_STATE;
     out.flags |= PKC_CAP_DRIVE_TYPES; // peekaboo.drive.<n>.type in apply_config
@@ -1546,8 +1548,27 @@ PkcStatus cd_insert(const PkcMediaRequest* request)
     }
 }
 
+// PCMCIA: only a built machine has a slot or not (currprefs.cs_pcmcia). A card asked for
+// before the first run goes in at its first frame end (a machine with no slot drops it).
+PkcStatus pcmcia_slot(PkcCore* core, const char* what)
+{
+    if (PkcStatus s = check(core, what); s != PKC_OK) {
+        return s;
+    }
+    if (machine_kind() == Machine::None) {
+        return fail(PKC_E_STATE, std::string(what) + ": no machine");
+    }
+    return PKC_OK;
+}
+
 PkcStatus api_media_insert(PkcCore* core, uint32_t slot, const PkcMediaRequest* request)
 {
+    if (slot == PKC_MEDIA_PCMCIA) {
+        if (PkcStatus s = pcmcia_slot(core, "media_insert"); s != PKC_OK) {
+            return s;
+        }
+        return pkl_pcmcia_insert(request, machine_kind() == Machine::Running);
+    }
     if (slot == PKC_MEDIA_CD0) {
         if (PkcStatus s = check(core, "media_insert"); s != PKC_OK) {
             return s;
@@ -1586,6 +1607,12 @@ PkcStatus api_media_insert(PkcCore* core, uint32_t slot, const PkcMediaRequest* 
 
 PkcStatus api_media_eject(PkcCore* core, uint32_t slot)
 {
+    if (slot == PKC_MEDIA_PCMCIA) {
+        if (PkcStatus s = pcmcia_slot(core, "media_eject"); s != PKC_OK) {
+            return s;
+        }
+        return pkl_pcmcia_eject(machine_kind() == Machine::Running);
+    }
     if (slot == PKC_MEDIA_CD0) {
         if (PkcStatus s = check(core, "media_eject"); s != PKC_OK) {
             return s;
@@ -1619,7 +1646,8 @@ PkcStatus api_media_eject(PkcCore* core, uint32_t slot)
 
 PkcStatus api_media_get(PkcCore* core, uint32_t slot, PkcMediaInfo* info)
 {
-    if (PkcStatus s = slot == PKC_MEDIA_CD0 || slot == PKC_MEDIA_CARTRIDGE
+    if (PkcStatus s = slot == PKC_MEDIA_CD0 || slot == PKC_MEDIA_CARTRIDGE ||
+                              slot == PKC_MEDIA_PCMCIA
                           ? check(core, "media_get")
                           : floppy_slot(core, slot, "media_get");
         s != PKC_OK) {
@@ -1637,7 +1665,12 @@ PkcStatus api_media_get(PkcCore* core, uint32_t slot, PkcMediaInfo* info)
     if (kind == Machine::None) {
         return fail(PKC_E_STATE, "media_get: no machine");
     }
-    if (slot == PKC_MEDIA_CARTRIDGE) {
+    if (slot == PKC_MEDIA_PCMCIA) {
+        // Before the first run: no machine, so no slot to report yet.
+        if (kind == Machine::Running) {
+            status = pkl_pcmcia_get(&out);
+        }
+    } else if (slot == PKC_MEDIA_CARTRIDGE) {
         // Mapped at power-on (memory_reset): none until the machine is built.
         out.slot_present = 1;
         out.kind = kind == Machine::Running ? uint32_t(peekaboo_cartridge_kind()) : 0;
@@ -2528,6 +2561,7 @@ void peekaboo_hook_frame_end(void)
     g_stop.frame_ended = 1;
     pkl_stops_frame_end();
     pkl_media_hold_protection();
+    pkl_pcmcia_frame_end();
     // Warp mode draws one frame in ten when the machine isn't cycle-exact (warpmode() in
     // inputdevice.cpp). The host needs every frame: the core is in warp only so that WinUAE
     // doesn't wait for real time.

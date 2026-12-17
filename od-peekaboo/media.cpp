@@ -350,6 +350,92 @@ PkcStatus pkl_cd_eject(void)
     return PKC_OK;
 }
 
+extern void peekaboo_pcmcia_frame_end(void);
+extern int peekaboo_pcmcia_insert(int kind, const TCHAR* path, int readonly);
+extern int peekaboo_pcmcia_eject(void);
+extern int peekaboo_pcmcia_state(int* kind, int* readonly, int* pending, int* flags, TCHAR* path,
+                                 int pathsize);
+
+// PCMCIA, PuAE's adm_pcmcia_* (1720): queued here, served at the frame end, in the emulation.
+// Before the first run there is no machine to ask for a slot: the card waits for it.
+static struct
+{
+    bool set = false;
+    int kind = 0;
+    int readonly = 0;
+    std::string path;
+} g_pcmcia_before;
+
+PkcStatus pkl_pcmcia_insert(const PkcMediaRequest* request, bool machine)
+{
+    if (!request || !request->path) {
+        return pkl_fail(PKC_E_ARGUMENT, "media_insert: no request or path");
+    }
+    if (request->kind != PKC_MEDIA_KIND_PCMCIA_SRAM && request->kind != PKC_MEDIA_KIND_PCMCIA_ATA) {
+        return pkl_fail(PKC_E_ARGUMENT, "media_insert: a card is SRAM or ATA (CompactFlash)");
+    }
+    const std::string p = generic(request->path);
+    if (!machine) {
+        g_pcmcia_before.set = true;
+        g_pcmcia_before.kind = int(request->kind);
+        g_pcmcia_before.readonly = (request->flags & PKC_MEDIA_WRITE_PROTECT) ? 1 : 0;
+        g_pcmcia_before.path = p;
+        return PKC_OK;
+    }
+    const int rc = peekaboo_pcmcia_insert(int(request->kind), p.c_str(),
+                                          (request->flags & PKC_MEDIA_WRITE_PROTECT) ? 1 : 0);
+    if (rc == -1) {
+        return pkl_fail(PKC_E_NOT_FOUND, "media_insert: this machine has no PCMCIA slot");
+    }
+    if (rc != 0) {
+        return pkl_fail(PKC_E_ARGUMENT, "media_insert: the core refused the card");
+    }
+    return PKC_OK;
+}
+
+PkcStatus pkl_pcmcia_eject(bool machine)
+{
+    if (!machine) {
+        g_pcmcia_before = {};
+        return PKC_OK;
+    }
+    if (peekaboo_pcmcia_eject() != 0) {
+        return pkl_fail(PKC_E_NOT_FOUND, "media_eject: this machine has no PCMCIA slot");
+    }
+    return PKC_OK;
+}
+
+PkcStatus pkl_pcmcia_get(PkcMediaInfo* info)
+{
+    int kind = 0, readOnly = 0, pending = 0, flags = 0;
+    const int state = peekaboo_pcmcia_state(&kind, &readOnly, &pending, &flags, info->path,
+                                            int(sizeof(info->path)));
+    info->slot_present = state >= 0 ? 1 : 0;
+    info->present = state > 0 ? 1 : 0;
+    info->kind = state > 0 && kind >= 1 && kind <= 3 ? uint32_t(kind) : 0;
+    if (state > 0 && readOnly != 0) {
+        info->flags |= PKC_MEDIA_WRITE_PROTECT;
+    }
+    if (flags & 1) {
+        info->flags |= PKC_MEDIA_INSERT_FAILED;
+    }
+    if (state > 0 && (flags & 2)) {
+        info->flags |= PKC_MEDIA_HIDDEN;
+    }
+    info->busy = pending == 1 || pending == 2 ? uint32_t(pending) : 0;
+    return PKC_OK;
+}
+
+void pkl_pcmcia_frame_end(void)
+{
+    if (g_pcmcia_before.set) {
+        (void)peekaboo_pcmcia_insert(g_pcmcia_before.kind, g_pcmcia_before.path.c_str(),
+                                     g_pcmcia_before.readonly);
+        g_pcmcia_before = {};
+    }
+    peekaboo_pcmcia_frame_end();
+}
+
 PkcStatus pkl_cd_get(PkcMediaInfo* info)
 {
     info->slot_present = 1;

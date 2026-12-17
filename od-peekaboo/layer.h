@@ -104,6 +104,11 @@ void pkl_media_hold_protection(void);
 PkcStatus pkl_cd_insert(const char* path);
 PkcStatus pkl_cd_eject(void);
 PkcStatus pkl_cd_get(PkcMediaInfo* info);
+// PCMCIA (phase 2 part E): gayle.cpp's accessor block, served at the frame end.
+PkcStatus pkl_pcmcia_insert(const PkcMediaRequest* request, bool machine);
+PkcStatus pkl_pcmcia_eject(bool machine);
+PkcStatus pkl_pcmcia_get(PkcMediaInfo* info);
+void pkl_pcmcia_frame_end(void);
 /* F27: forget what each drive was given (a restore brings the state's disks); the next stop
  * records them again. */
 void pkl_media_forget(void);

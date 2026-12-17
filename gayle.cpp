@@ -2321,3 +2321,141 @@ uae_u8 *restore_gayle_ide (uae_u8 *src)
 	xfree (path);
 	return src;
 }
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo (od-peekaboo/media.cpp, phase 2 part E): a PCMCIA card put in and taken out while
+   the machine runs, PuAE's adm_pcmcia_* (its patch 1720). Upstream puts a card in from the
+   configuration only. The layer queues the request and serves it at a frame end, inside the
+   emulation: a card change can make Gayle reset the machine or raise a bus error. kind 1 SRAM
+   (the image is the card's memory), 2 IDE (CompactFlash: the image is the whole disk). */
+static int peekaboo_pc_request; /* 0 none, 1 insert, 2 eject */
+static int peekaboo_pc_req_kind, peekaboo_pc_req_readonly, peekaboo_pc_delay;
+static int peekaboo_pc_kind, peekaboo_pc_readonly, peekaboo_pc_error;
+static TCHAR peekaboo_pc_req_path[MAX_DPATH], peekaboo_pc_path[MAX_DPATH];
+
+static void peekaboo_pc_remove(void)
+{
+	if (pcmcia_eject2(&currprefs) < 0 && pcmcia_card)
+		freepcmcia(0);
+	/* The image is closed, so the host can change or delete it once the card is out. */
+	if (pcmcia_disk) {
+		hdf_hd_close(pcmcia_disk);
+		xfree(pcmcia_disk);
+		pcmcia_disk = NULL;
+	}
+	gayle_map_pcmcia();
+	peekaboo_pc_kind = 0;
+	peekaboo_pc_path[0] = 0;
+}
+
+/* Once a frame. A reset frees the card with the units (gayle_free_units); a card the host put
+   in goes back in, as a real card stays in its slot. A swap takes the old card out and puts the
+   new one in a second (50 frames) later, so card.resource sees the slot empty in between. */
+void peekaboo_pcmcia_frame_end(void)
+{
+	if (!currprefs.cs_pcmcia)
+		return;
+	if (!peekaboo_pc_request && peekaboo_pc_kind && !pcmcia_card) {
+		_tcscpy(peekaboo_pc_req_path, peekaboo_pc_path);
+		peekaboo_pc_req_kind = peekaboo_pc_kind;
+		peekaboo_pc_req_readonly = peekaboo_pc_readonly;
+		peekaboo_pc_delay = 0;
+		peekaboo_pc_request = 1;
+		peekaboo_pc_kind = 0;
+	}
+	if (!peekaboo_pc_request)
+		return;
+	if (peekaboo_pc_request == 2) {
+		peekaboo_pc_remove();
+		peekaboo_pc_delay = 0;
+		peekaboo_pc_request = 0;
+		return;
+	}
+	if (pcmcia_card) {
+		peekaboo_pc_remove();
+		peekaboo_pc_delay = 50;
+		return;
+	}
+	if (peekaboo_pc_delay > 0) {
+		peekaboo_pc_delay--;
+		return;
+	}
+	peekaboo_pc_request = 0;
+	struct uaedev_config_info uci;
+	uci_set_defaults(&uci, true); /* no geometry: the image is the card as it is */
+	uci.type = UAEDEV_HDF;
+	_tcscpy(uci.rootdir, peekaboo_pc_req_path);
+	uci.readonly = peekaboo_pc_req_readonly != 0;
+	const int sram = peekaboo_pc_req_kind == 1;
+	initpcmcia(peekaboo_pc_req_path, peekaboo_pc_req_readonly, sram ? PCMCIA_SRAM : PCMCIA_IDE, 1, &uci);
+	/* initpcmcia reports a card whether or not its image opened. */
+	bool opened = false;
+	if (pcmcia_card) {
+		if (sram)
+			opened = pcmcia_disk && pcmcia_disk->hfd.handle_valid && pcmcia_common_size > 0;
+		else
+			opened = idedrive[PCMCIA_IDE_ID * 2] && idedrive[PCMCIA_IDE_ID * 2]->hdhfd.hfd.handle_valid;
+	}
+	if (!opened) {
+		write_log(_T("PCMCIA: '%s' would not open\n"), peekaboo_pc_req_path);
+		peekaboo_pc_remove();
+		peekaboo_pc_error = 1;
+		return;
+	}
+	gayle_map_pcmcia();
+	peekaboo_pc_kind = peekaboo_pc_req_kind;
+	peekaboo_pc_readonly = peekaboo_pc_req_readonly;
+	_tcscpy(peekaboo_pc_path, peekaboo_pc_req_path);
+	peekaboo_pc_error = 0;
+}
+
+/* 0 queued, -1 the machine has no slot, -2 bad arguments. */
+int peekaboo_pcmcia_insert(int kind, const TCHAR *path, int readonly)
+{
+	if (!currprefs.cs_pcmcia)
+		return -1;
+	if ((kind != 1 && kind != 2) || !path || !path[0] || _tcslen(path) >= MAX_DPATH)
+		return -2;
+	_tcscpy(peekaboo_pc_req_path, path);
+	peekaboo_pc_req_kind = kind;
+	peekaboo_pc_req_readonly = readonly != 0;
+	peekaboo_pc_delay = 0;
+	peekaboo_pc_request = 1;
+	return 0;
+}
+
+/* 0 queued, -1 no slot. */
+int peekaboo_pcmcia_eject(void)
+{
+	if (!currprefs.cs_pcmcia)
+		return -1;
+	peekaboo_pc_request = 2;
+	return 0;
+}
+
+/* -1 no slot, 0 empty, 1 a card. kind 1 SRAM, 2 IDE, 3 another card; pending 1 an insert
+   waits, 2 an eject; flags bit 0 the last insert's image would not open, bit 1 an SRAM card's
+   memory is not on the bus (RAM or a board at $600000). */
+int peekaboo_pcmcia_state(int *kind, int *readonly, int *pending, int *flags, TCHAR *path, int pathsize)
+{
+	*kind = 0;
+	*readonly = 0;
+	*pending = peekaboo_pc_request;
+	*flags = peekaboo_pc_error ? 1 : 0;
+	if (pathsize > 0)
+		path[0] = 0;
+	if (!currprefs.cs_pcmcia)
+		return -1;
+	if (!pcmcia_card)
+		return 0;
+	*kind = peekaboo_pc_kind ? peekaboo_pc_kind : pcmcia_type == PCMCIA_SRAM ? 1 : pcmcia_type == PCMCIA_IDE ? 2 : 3;
+	*readonly = pcmcia_readonly;
+	if (pcmcia_type == PCMCIA_SRAM && &get_mem_bank(PCMCIA_COMMON_START) != &gayle_common_bank)
+		*flags |= 2;
+	if (pathsize > 0 && peekaboo_pc_kind) {
+		_tcsncpy(path, peekaboo_pc_path, pathsize - 1);
+		path[pathsize - 1] = 0;
+	}
+	return 1;
+}
+#endif
