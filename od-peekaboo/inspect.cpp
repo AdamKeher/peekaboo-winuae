@@ -4,8 +4,8 @@
  *
  * Only RAM and ROM, through WinUAE's own address banks (`check` before `xlateaddr`, as
  * memory.h says), so nothing a read strobe or a register's handler does ever happens. The custom
- * chips, the CIAs and everything else with no memory behind it answer PKC_E_NOT_FOUND: reading
- * them has side effects, and their snapshots are phase 2's.
+ * chips, the CIAs and everything else with no memory behind it answer PKC_E_NOT_FOUND in the
+ * CPU's space: reading them has side effects. The custom and CIA spaces are debugger.cpp's.
  *
  * Threads. The host calls these while it owns the machine (between runs), except the memory
  * map, which the UI thread may ask for while a run is going on: so the map is built on the
@@ -202,7 +202,7 @@ PkcStatus pkl_memory_map(void* rec, size_t cap, size_t* needed)
 PkcStatus pkl_read_memory(uint32_t space, uint32_t addr, void* buf, size_t len, uint32_t flags)
 {
     if (space != PKC_SPACE_CPU) {
-        return pkl_fail(PKC_E_UNSUPPORTED, "read_memory: only the CPU's space so far");
+        return pkl_debug_read(space, addr, buf, len, flags);
     }
     if (flags & PKC_MEM_BUS) {
         return pkl_fail(PKC_E_UNSUPPORTED, "read_memory: bus reads are phase 2's");
@@ -224,11 +224,11 @@ PkcStatus pkl_read_memory(uint32_t space, uint32_t addr, void* buf, size_t len, 
 PkcStatus pkl_write_memory(uint32_t space, uint32_t addr, const void* buf, size_t len,
                            uint32_t flags)
 {
-    if (space != PKC_SPACE_CPU) {
-        return pkl_fail(PKC_E_UNSUPPORTED, "write_memory: only the CPU's space so far");
-    }
     if (flags & ~uint32_t(PKC_MEM_BUS)) {
         return pkl_fail(PKC_E_ARGUMENT, "write_memory: flags are 0 or PKC_MEM_BUS");
+    }
+    if (space != PKC_SPACE_CPU) {
+        return pkl_debug_write(space, addr, buf, len);
     }
     // Check the whole range first, so a refused write changes nothing.
     for (size_t i = 0; i < len; i++) {

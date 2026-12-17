@@ -698,11 +698,16 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
                      (1u << PKC_UNTIL_STOP_ONLY);
     out.input_mask = (1u << PKC_INPUT_KEY) | (1u << PKC_INPUT_MOUSE) | (1u << PKC_INPUT_JOYSTICK) |
                      (1u << PKC_INPUT_ANALOG) | (1u << PKC_INPUT_LIGHTPEN);
-    out.space_mask = 1u << PKC_SPACE_CPU;
-    out.snapshot_mask = (uint64_t(1) << PKC_SNAP_MEMORY_MAP) | (uint64_t(1) << PKC_SNAP_DRIVE) |
-                        (uint64_t(1) << PKC_SNAP_DISPLAY_GEOMETRY) |
-                        (uint64_t(1) << PKC_SNAP_FRAME_START) |
-                        (uint64_t(1) << PKC_SNAP_FRAME_START_STATE);
+    // The custom registers (read and written) and the CIAs (written; read through PKC_SNAP_CIA).
+    out.space_mask = (1u << PKC_SPACE_CPU) | (1u << PKC_SPACE_CUSTOM) | (1u << PKC_SPACE_CIA);
+    const auto bit = [](uint32_t kind) { return uint64_t(1) << kind; };
+    out.snapshot_mask = bit(PKC_SNAP_MEMORY_MAP) | bit(PKC_SNAP_DRIVE) |
+                        bit(PKC_SNAP_DISPLAY_GEOMETRY) | bit(PKC_SNAP_FRAME_START) |
+                        bit(PKC_SNAP_FRAME_START_STATE);
+    // Phase 2 group 1 (debugger.cpp).
+    out.snapshot_mask |= bit(PKC_SNAP_CPU) | bit(PKC_SNAP_CPU_EXT) | bit(PKC_SNAP_CIA) |
+                         bit(PKC_SNAP_CUSTOM) | bit(PKC_SNAP_BEAM) | bit(PKC_SNAP_MACHINE);
+    out.flags |= PKC_CAP_DEBUG_COMMAND | PKC_CAP_ASSEMBLE;
     // DF0-DF3; floppy write protection through media_set_flags. CD0, as PuAE's adm_cd_*.
     out.media_mask = 0xFu | (1u << PKC_MEDIA_CD0);
     out.flags |= PKC_CAP_MEDIA_FLAGS;
@@ -1889,13 +1894,78 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
         memcpy(rec, g_capture.data(), g_capture.size());
         return PKC_OK;
     default:
+        break;
+    }
+    // Group 1's records read the machine: only while the host owns it.
+    PkcStatus status = PKC_OK;
+    switch (kind) {
+    case PKC_SNAP_CPU:
+    case PKC_SNAP_CPU_EXT:
+    case PKC_SNAP_CIA:
+    case PKC_SNAP_CUSTOM:
+    case PKC_SNAP_BEAM:
+    case PKC_SNAP_MACHINE:
+        if (PkcStatus s = machine_stopped(core, "get_snapshot"); s != PKC_OK) {
+            return s;
+        }
+        pkl_debug_snapshot(kind, index, rec, cap, needed, &status);
+        return status;
+    default:
         return unsupported("get_snapshot (this kind)");
     }
 }
-PkcStatus api_set_register(PkcCore*, uint32_t, uint32_t, uint32_t) { return unsupported("set_register"); }
-PkcStatus api_disassemble(PkcCore*, uint32_t, uint32_t, PkcDisasmLine*, uint32_t*) { return unsupported("disassemble"); }
-PkcStatus api_assemble(PkcCore*, uint32_t, const char*, uint16_t*, size_t, size_t*) { return unsupported("assemble"); }
-PkcStatus api_debug_command(PkcCore*, const char*, char*, size_t, size_t*) { return unsupported("debug_command"); }
+PkcStatus api_set_register(PkcCore* core, uint32_t kind, uint32_t reg, uint32_t value)
+{
+    if (PkcStatus s = machine_stopped(core, "set_register"); s != PKC_OK) {
+        return s;
+    }
+    return pkl_set_register(kind, reg, value);
+}
+
+PkcStatus api_disassemble(PkcCore* core, uint32_t addr, uint32_t count, PkcDisasmLine* lines,
+                          uint32_t* written)
+{
+    if (written) {
+        *written = 0;
+    }
+    if (PkcStatus s = machine_stopped(core, "disassemble"); s != PKC_OK) {
+        return s;
+    }
+    if (!lines && count) {
+        return fail(PKC_E_ARGUMENT, "disassemble: no lines");
+    }
+    return pkl_disassemble(addr, count, lines, written);
+}
+
+PkcStatus api_assemble(PkcCore* core, uint32_t addr, const char* text, uint16_t* words,
+                       size_t cap, size_t* count)
+{
+    if (count) {
+        *count = 0;
+    }
+    if (!text || !count || (!words && cap)) {
+        return fail(PKC_E_ARGUMENT, "assemble: no text, count or words");
+    }
+    if (PkcStatus s = machine_stopped(core, "assemble"); s != PKC_OK) {
+        return s;
+    }
+    return pkl_assemble(addr, text, words, cap, count);
+}
+
+PkcStatus api_debug_command(PkcCore* core, const char* command, char* out, size_t cap,
+                            size_t* needed)
+{
+    if (needed) {
+        *needed = 0;
+    }
+    if (!command || (!out && cap)) {
+        return fail(PKC_E_ARGUMENT, "debug_command: no command or buffer");
+    }
+    if (PkcStatus s = machine_stopped(core, "debug_command"); s != PKC_OK) {
+        return s;
+    }
+    return pkl_debug_command(command, out, cap, needed);
+}
 PkcStatus api_stop_add(PkcCore*, const PkcStopCond*, uint32_t*) { return unsupported("stop_add"); }
 PkcStatus api_stop_remove(PkcCore*, uint32_t) { return unsupported("stop_remove"); }
 PkcStatus api_stop_list(PkcCore*, uint32_t*, PkcStopCond*, size_t, size_t*) { return unsupported("stop_list"); }

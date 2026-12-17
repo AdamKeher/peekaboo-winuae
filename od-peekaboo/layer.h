@@ -47,6 +47,19 @@ PkcStatus pkl_read_memory(uint32_t space, uint32_t addr, void* buf, size_t len, 
 PkcStatus pkl_write_memory(uint32_t space, uint32_t addr, const void* buf, size_t len,
                            uint32_t flags);
 
+/* debugger.cpp: phase 2 group 1 (the host owns the machine). pkl_debug_snapshot answers false
+ * for a kind that isn't its (CPU, CPU_EXT, CIA, CUSTOM, BEAM, MACHINE); the reads and writes
+ * are the custom and CIA spaces. */
+bool pkl_debug_snapshot(uint32_t kind, uint32_t index, void* rec, size_t cap, size_t* needed,
+                        PkcStatus* status);
+PkcStatus pkl_debug_read(uint32_t space, uint32_t addr, void* buf, size_t len, uint32_t flags);
+PkcStatus pkl_debug_write(uint32_t space, uint32_t addr, const void* buf, size_t len);
+PkcStatus pkl_set_register(uint32_t kind, uint32_t reg, uint32_t value);
+PkcStatus pkl_disassemble(uint32_t addr, uint32_t count, PkcDisasmLine* lines, uint32_t* written);
+PkcStatus pkl_assemble(uint32_t addr, const char* text, uint16_t* words, size_t cap,
+                       size_t* count);
+PkcStatus pkl_debug_command(const char* command, char* out, size_t cap, size_t* needed);
+
 /* media.cpp: floppies with a machine (the host owns it), the drives' state and lamps. The
  * refresh runs on the emulator thread at each stop. */
 void pkl_drive_refresh(void);

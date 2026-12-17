@@ -13040,3 +13040,32 @@ uae_u16 peekaboo_custom_bplcon0(void)
 	return bplcon0;
 }
 #endif
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo's accessor (od-peekaboo/debugger.cpp, a debugger's peek): the registers only hardware
+   writes, as custom_wget_1 reads them but with none of its side effects (DMACONR stores nothing,
+   VHPOSR doesn't slow the CPU, a write-only register isn't written). 0: this chipset can't. */
+int peekaboo_custom_peek(uae_u32 offset, uae_u16 *out)
+{
+	int missing = 0;
+	uae_u16 v, hp = GETHPOS(), vp = GETVPOS();
+	switch (offset & 0x1fe) {
+	case 0x002: v = (dmacon & ~0x6000) | (blit_busy(true) ? 0x4000 : 0) | (blt_info.blitzero ? 0x2000 : 0); break;
+	case 0x004: v = VPOSR(); break;
+	case 0x006: incpos(&hp, &vp); v = (uae_u16)((vp << 8) | hp); break;
+	case 0x00A: v = JOY0DAT(); break;
+	case 0x00C: v = JOY1DAT(); break;
+	case 0x010: v = ADKCONR(); break;
+	case 0x012: v = POT0DAT(); break;
+	case 0x014: v = POT1DAT(); break;
+	case 0x016: v = POTGOR(); break;
+	case 0x01C: v = INTENAR(); break;
+	case 0x01E: v = INTREQR(); break;
+	case 0x07C: v = DENISEID(&missing); if (missing) return 0; break;
+	case 0x1DA: if (!ecs_agnus) return 0; v = HHPOSR(); break;
+	default: return 0;
+	}
+	*out = v;
+	return 1;
+}
+#endif

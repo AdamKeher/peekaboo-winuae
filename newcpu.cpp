@@ -10491,3 +10491,13 @@ void dfc_nommu_put_long(uaecptr addr, uae_u32 v)
 		x_put_long(addr, v);
 	ismoves_nommu = false;
 }
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo's accessor (od-peekaboo/debugger.cpp, PKC_SNAP_CPU_EXT): a 68030's PMOVE registers
+   while its MMU is off live in these shadows. */
+void peekaboo_cpu_fake030(uae_u64 *crp, uae_u64 *srp, uae_u32 *tc, uae_u32 *tt0, uae_u32 *tt1, uae_u16 *mmusr)
+{
+	*crp = fake_crp_030; *srp = fake_srp_030; *tc = fake_tc_030;
+	*tt0 = fake_tt0_030; *tt1 = fake_tt1_030; *mmusr = fake_mmusr_030;
+}
+#endif

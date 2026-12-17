@@ -3379,3 +3379,21 @@ uae_u8 *restore_keyboard(uae_u8 *src)
 }
 
 #endif /* SAVESTATE */
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo's accessor (od-peekaboo/debugger.cpp, PKC_SNAP_CIA): a CIA as dumpcia shows it - the
+   ports as read, the timers counting, TOD unlatched, ICR not cleared. r: PRA PRB DDRA DDRB TALO
+   TAHI TBLO TBHI TODLO TODMID TODHI SDR ICR IMASK CRA CRB. */
+void peekaboo_cia_peek(int num, uae_u8 *r)
+{
+	struct CIA *c = &cia[num & 1];
+	compute_passed_time();
+	uae_u16 ta = c->t[0].timer - c->t[0].passed, tb = c->t[1].timer - c->t[1].passed;
+	uae_u32 tod = getciatod(c->tod);
+	uae_u8 v[16] = { (num & 1) ? ReadCIAB(0, NULL) : ReadCIAA(0, NULL), (num & 1) ? ReadCIAB(1, NULL) : ReadCIAA(1, NULL),
+		c->dra, c->drb, (uae_u8)ta, (uae_u8)(ta >> 8), (uae_u8)tb, (uae_u8)(tb >> 8),
+		(uae_u8)tod, (uae_u8)(tod >> 8), (uae_u8)(tod >> 16), c->sdr, (uae_u8)(c->icr1 & ~0x60), c->imask,
+		c->t[0].cr, c->t[1].cr };
+	memcpy(r, v, sizeof v);
+}
+#endif
