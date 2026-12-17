@@ -82,6 +82,7 @@ PkcStatus pkl_fault_bus_nodes(const uint32_t* starts, const uint32_t* ends, cons
                               int count);
 void pkl_fault_bus_hit(int rule, uint32_t addr, int size, int rwi, uint32_t value);
 PkcStatus pkl_fault_last(void* rec, size_t cap, size_t* needed);
+bool pkl_fault_injecting(void);
 PkcStatus pkl_fault_disk_set(const void* data, size_t len);
 PkcStatus pkl_fault_get_block(bool disk, void* data, size_t cap, size_t* needed);
 uint64_t pkl_fault_rng(void);

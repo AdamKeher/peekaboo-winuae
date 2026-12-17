@@ -8029,6 +8029,9 @@ void exception2_setup(uae_u32 opcode, uaecptr addr, bool read, int size, uae_u32
 // Common hardware bus error entry point. Both for MMU and non-MMU emulation.
 void hardware_exception2(uaecptr addr, uae_u32 v, bool read, bool ins, int size)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(bus_error, addr, read, ins, size);
+#endif
 	if (currprefs.cpu_model <= 68010 && currprefs.cpu_compatible && HARDWARE_BUS_ERROR_EMULATION) {
 		hardware_bus_error = 1;
 	} else if (currprefs.mmu_model) {

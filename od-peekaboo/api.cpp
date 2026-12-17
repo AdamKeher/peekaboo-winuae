@@ -764,6 +764,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.snapshot_mask |= bit(PKC_SNAP_HOSTIO);
     out.stream_mask |= bit(PKC_STREAM_SERIAL_OUT);
     out.stream_mask |= bit(PKC_STREAM_REG_WRITE) | bit(PKC_STREAM_IRQ);
+    out.stream_mask |= bit(PKC_STREAM_BUS); // every bus error (events.cpp)
     out.stream_mask |= bit(PKC_STREAM_BPLPT) | bit(PKC_STREAM_SPRPT); // part E (events.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DMA_RECORD);                     // part E (dma.cpp)
     out.stream_mask |= bit(PKC_STREAM_CPU_WAIT);                       // part E (cpuwait.cpp)
@@ -2333,6 +2334,7 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
     case PKC_STREAM_MEMWATCH:
         return PKC_OK; // a LOG watch records as it is added
     case PKC_STREAM_GUEST_DEBUG:
+    case PKC_STREAM_BUS:
         return PKC_OK; // always recorded, as PuAE records them
     case PKC_STREAM_FRAME_TIMING: // the timing mode while enabled; disabled is mode 0
         pkl_ft_set_mode((config->flags & PKC_STREAM_ENABLE) != 0 ? int(config->mode) : 0);
@@ -2414,6 +2416,7 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
         return PKC_OK;
     case PKC_STREAM_REG_WRITE:
     case PKC_STREAM_IRQ:
+    case PKC_STREAM_BUS:
     case PKC_STREAM_BPLPT:
     case PKC_STREAM_SPRPT:
     case PKC_STREAM_BLIT:
@@ -2486,6 +2489,7 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
         return PKC_OK;
     case PKC_STREAM_REG_WRITE:
     case PKC_STREAM_IRQ:
+    case PKC_STREAM_BUS:
     case PKC_STREAM_BPLPT:
     case PKC_STREAM_SPRPT:
     case PKC_STREAM_BLIT:

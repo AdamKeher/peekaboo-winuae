@@ -49,6 +49,22 @@ PkcIrqRecord g_irq[kIrqRing];
 uint64_t g_irq_count = 0;
 uint32_t g_irq_generation = 0;
 
+// PKC_STREAM_BUS: PuAE's adm_bus_event_t (1690), 24 bytes, its ring of 256.
+struct BusRecord
+{
+    uint32_t addr, pc;
+    uint8_t access; // 1 read, 2 write, 4 fetch
+    uint8_t size;   // bytes: 1, 2 or 4 (0 another)
+    uint8_t injected, pad;
+    uint16_t vpos, hpos;
+    uint32_t frame, cycle;
+};
+static_assert(sizeof(BusRecord) == 24, "PuAE's adm_bus_event_t");
+constexpr uint64_t kBusRing = 256;
+BusRecord g_bus[kBusRing];
+uint64_t g_bus_count = 0;
+uint32_t g_bus_generation = 0;
+
 constexpr uint64_t kBplptRing = 512;
 constexpr uint64_t kSprptRing = 256;
 PkcBplptRecord g_bplpt[kBplptRing];
@@ -237,6 +253,22 @@ PeekabooScope_irq::~PeekabooScope_irq()
 
 int peekaboo_blit_data_on = 0;
 int peekaboo_copper_held = 0;
+
+void peekaboo_hook_bus_error(unsigned int addr, bool read, bool ins, int size)
+{
+    BusRecord& r = g_bus[g_bus_count % kBusRing];
+    r.addr = addr;
+    r.pc = uint32_t(regs.instruction_pc);
+    r.access = uint8_t(ins ? 4 : read ? 1 : 2);
+    r.size = uint8_t(size == sz_byte ? 1 : size == sz_word ? 2 : size == sz_long ? 4 : 0);
+    r.injected = uint8_t(pkl_fault_injecting() ? 1 : 0);
+    r.pad = 0;
+    r.vpos = uint16_t(pkl_beam_line());
+    r.hpos = uint16_t(current_hpos());
+    r.frame = vsync_counter;
+    r.cycle = cck_now();
+    g_bus_count++;
+}
 
 void peekaboo_hook_copper_insn(unsigned int ip, unsigned int ir0, unsigned int ir1)
 {
@@ -447,6 +479,9 @@ PkcStatus pkl_events_read(uint32_t kind, uint64_t* cursor, void* records, size_t
     case PKC_STREAM_SPRPT:
         return read_ring(g_sprpt, kSprptRing, g_sprpt_count, g_sprpt_generation, cursor, records,
                          cap, info);
+    case PKC_STREAM_BUS:
+        return read_ring(g_bus, kBusRing, g_bus_count, g_bus_generation, cursor, records, cap,
+                         info);
     default:
         return read_ring(g_irq, kIrqRing, g_irq_count, g_irq_generation, cursor, records, cap,
                          info);
@@ -477,6 +512,10 @@ void pkl_events_clear(uint32_t kind)
     case PKC_STREAM_SPRPT:
         g_sprpt_count = 0;
         g_sprpt_generation++;
+        break;
+    case PKC_STREAM_BUS:
+        g_bus_count = 0;
+        g_bus_generation++;
         break;
     default:
         g_irq_count = 0;

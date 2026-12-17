@@ -65,6 +65,7 @@ static_assert(sizeof(BusRule) == 16 && sizeof(DiskRule) == 28, "PuAE's fault tab
 BusRule g_bus[kBusMax];
 int g_bus_count = 0;
 uint32_t g_last_addr = 0, g_last_pc = 0, g_last_kind = 0, g_bus_total = 0;
+bool g_injecting = false; // the next bus error is one of ours (PKC_STREAM_BUS marks it)
 
 DiskRule g_disk[kDiskMax];
 int g_disk_count = 0;
@@ -160,10 +161,19 @@ void pkl_fault_bus_hit(int rule, uint32_t addr, int size, int rwi, uint32_t valu
     g_last_addr = addr;
     g_last_pc = uint32_t(regs.instruction_pc);
     g_last_kind = kind;
+    g_injecting = true;
     hardware_exception2(addr, value, kind != kWrite, kind == kFetch,
                         size == 4   ? sz_long
                         : size == 2 ? sz_word
                                     : sz_byte);
+}
+
+// events.cpp's bus error record: one of ours? Asking ends it.
+bool pkl_fault_injecting(void)
+{
+    const bool was = g_injecting;
+    g_injecting = false;
+    return was;
 }
 
 // PKC_SNAP_FAULT_LAST: the last bus error raised (address, PC, kind) and how many since the rules.

@@ -112,6 +112,9 @@ static inline void peekaboo_hook_blit_nasty(unsigned int cycles)
         peekaboo_ft_nasty(cycles);
     }
 }
+/* Every bus error the CPU is given, ours (fault.cpp) or the machine's own: newcpu.cpp's
+ * hardware_exception2, UAE's common entry for them (events.cpp, PKC_STREAM_BUS; PuAE's 1690). */
+void peekaboo_hook_bus_error(unsigned int addr, bool read, bool ins, int size);
 /* Floppy fault injection (fault.cpp, PuAE's 1680), flag-tested: disk.cpp's DMA read (the drive,
  * as a scope around disk_doupdate_read; each bit in; each word for DSKDAT) and drive_write_data
  * (true: the write does not land). */
