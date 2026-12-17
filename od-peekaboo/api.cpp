@@ -45,6 +45,8 @@
 #include "peekaboo_version.h"
 
 extern void draw_denise_line_queue_flush(void); // drawing.cpp
+extern int peekaboo_cartridge_kind(void);        // ar.cpp's accessor block
+extern int action_replay_freeze(void);           // ar.cpp
 
 #include <unistd.h>
 
@@ -725,6 +727,11 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.action_mask |= bit(PKC_ACTION_CANCEL_TRACE);
     // DF0-DF3; floppy write protection through media_set_flags. CD0, as PuAE's adm_cd_*.
     out.media_mask = 0xFu | (1u << PKC_MEDIA_CD0);
+    // Phase 2 part E: the freezer cartridge (cart_file / cart_internal in the configuration),
+    // its kind in the slot and its button an action, as PuAE's 1600.
+    out.media_mask |= 1u << PKC_MEDIA_CARTRIDGE;
+    out.action_mask |= bit(PKC_ACTION_FREEZE);
+    out.features |= PKC_FEATURE_CARTRIDGE;
     out.flags |= PKC_CAP_MEDIA_FLAGS;
     out.flags |= PKC_CAP_STATE;
     out.flags |= PKC_CAP_DRIVE_TYPES; // peekaboo.drive.<n>.type in apply_config
@@ -1612,8 +1619,9 @@ PkcStatus api_media_eject(PkcCore* core, uint32_t slot)
 
 PkcStatus api_media_get(PkcCore* core, uint32_t slot, PkcMediaInfo* info)
 {
-    if (PkcStatus s = slot == PKC_MEDIA_CD0 ? check(core, "media_get")
-                                            : floppy_slot(core, slot, "media_get");
+    if (PkcStatus s = slot == PKC_MEDIA_CD0 || slot == PKC_MEDIA_CARTRIDGE
+                          ? check(core, "media_get")
+                          : floppy_slot(core, slot, "media_get");
         s != PKC_OK) {
         return s;
     }
@@ -1629,7 +1637,12 @@ PkcStatus api_media_get(PkcCore* core, uint32_t slot, PkcMediaInfo* info)
     if (kind == Machine::None) {
         return fail(PKC_E_STATE, "media_get: no machine");
     }
-    if (slot == PKC_MEDIA_CD0) {
+    if (slot == PKC_MEDIA_CARTRIDGE) {
+        // Mapped at power-on (memory_reset): none until the machine is built.
+        out.slot_present = 1;
+        out.kind = kind == Machine::Running ? uint32_t(peekaboo_cartridge_kind()) : 0;
+        out.present = out.kind != 0 ? 1 : 0;
+    } else if (slot == PKC_MEDIA_CD0) {
         if (kind == Machine::Running) {
             status = pkl_cd_get(&out);
         } else {
@@ -2232,6 +2245,16 @@ PkcStatus api_action(PkcCore* core, uint32_t kind, const void*, size_t)
     switch (kind) {
     case PKC_ACTION_CANCEL_TRACE:
         pkl_cancel_trace();
+        return PKC_OK;
+    case PKC_ACTION_FREEZE:
+        // The freeze button (WinUAE's AKS_FREEZEBUTTON): the cartridge takes the machine at the
+        // next instruction boundary. Refused with none, or one already active.
+        if (!machine_built()) {
+            return fail(PKC_E_STATE, "action: no machine");
+        }
+        if (!action_replay_freeze()) {
+            return fail(PKC_E_STATE, "action: no cartridge, or it is already active");
+        }
         return PKC_OK;
     default:
         return unsupported("action (this kind)");

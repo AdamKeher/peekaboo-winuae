@@ -2352,3 +2352,22 @@ void descramble_nordicpro (uae_u8 *buf, int size, int odd)
 		descramble1a (buf, size);
 	}
 }
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo (od-peekaboo/api.cpp, the cartridge's media slot): which cartridge is mapped, as
+   PuAE's adm_cartridge_kind (patch 1600). 0 none, 1-3 Action Replay 1-3, 4 HRTMon, 5 Action
+   Replay 1200, 6 Super IV. */
+int peekaboo_cartridge_kind(void)
+{
+	if (hrtmemory) {
+		if (cart_type == CART_AR1200)
+			return 5;
+		if (cart_type == CART_SUPER4)
+			return 6;
+		return 4;
+	}
+	if (armemory_rom)
+		return armodel >= 1 && armodel <= 3 ? armodel : 1;
+	return 0;
+}
+#endif
