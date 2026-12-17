@@ -40,6 +40,7 @@ void peekaboo_hook_pot_pullup(int port, int line, int* charge);
  * a reset, or an input setting changed at a vertical blank), which sets each port's lines from
  * mappings the core hasn't: od-peekaboo says them again for what is in the ports. */
 void peekaboo_hook_input_rescanned(void);
+void peekaboo_hook_serial_out(int c);
 #endif
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)

@@ -426,6 +426,44 @@ PkcStatus pkl_pcmcia_get(PkcMediaInfo* info)
     return PKC_OK;
 }
 
+extern int peekaboo_hostio_take_serial_request(char* out, int len);
+extern const char* peekaboo_hostio_wanted_serial_port(void);
+extern void peekaboo_hostio_poll(void);
+extern void serial_open(void);
+extern void serial_close(void);
+
+// The host's serial port, applied on the emulation thread (PuAE's adm_serial_service):
+// serial_close() also clears the UART's loopback state and serial_open() picks it again from
+// sername. The port the host asked for goes back in when a machine's prefs lost it.
+void pkl_hostio_frame_end(void)
+{
+    char wanted[256];
+    const char* keep = peekaboo_hostio_wanted_serial_port();
+    bool apply = peekaboo_hostio_take_serial_request(wanted, sizeof(wanted)) != 0;
+    if (!apply && keep && strcmp(currprefs.sername, keep) != 0) {
+        snprintf(wanted, sizeof(wanted), "%s", keep);
+        apply = true;
+    }
+    if (apply) {
+        serial_close();
+        snprintf(currprefs.sername, sizeof(currprefs.sername), "%s", wanted);
+        snprintf(changed_prefs.sername, sizeof(changed_prefs.sername), "%s", wanted);
+        currprefs.use_serial = changed_prefs.use_serial = true;
+        serial_open();
+    }
+    peekaboo_hostio_poll();
+}
+
+int peekaboo_hostio_prefs_hwctsrts(void)
+{
+    return currprefs.serial_hwctsrts ? 1 : 0;
+}
+
+int peekaboo_hostio_prefs_stopbits(void)
+{
+    return currprefs.serial_stopbits;
+}
+
 void pkl_pcmcia_frame_end(void)
 {
     if (g_pcmcia_before.set) {

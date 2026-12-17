@@ -104,11 +104,23 @@ void pkl_media_hold_protection(void);
 PkcStatus pkl_cd_insert(const char* path);
 PkcStatus pkl_cd_eject(void);
 PkcStatus pkl_cd_get(PkcMediaInfo* info);
+// Clipboard sharing (phase 2 part E, clipboard.cpp): the API's half of WinUAE's engine.
+bool pkl_clipboard_sharing(void);
+void pkl_clipboard_set_sharing(bool on);
+PkcStatus pkl_clipboard_put(uint32_t kind, const void* data, size_t len);
+PkcStatus pkl_clipboard_get(uint32_t kind, void* buf, size_t cap, size_t* needed);
+void pkl_clipboard_state(PkcClipboardState* out);
 // PCMCIA (phase 2 part E): gayle.cpp's accessor block, served at the frame end.
 PkcStatus pkl_pcmcia_insert(const PkcMediaRequest* request, bool machine);
 PkcStatus pkl_pcmcia_eject(bool machine);
 PkcStatus pkl_pcmcia_get(PkcMediaInfo* info);
 void pkl_pcmcia_frame_end(void);
+// The serial and parallel ports (phase 2 part E, hostio.cpp): the host's requests, once a frame.
+void pkl_hostio_frame_end(void);
+// Whether the machine is parked inside debug() (a stop), at an instruction boundary.
+bool pkl_parked_in_debugger(void);
+// set_register(PC) at a frame end: written again at the next instruction boundary (stops.cpp).
+void pkl_stops_pending_pc(uint32_t pc);
 /* F27: forget what each drive was given (a restore brings the state's disks); the next stop
  * records them again. */
 void pkl_media_forget(void);

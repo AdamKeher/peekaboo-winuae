@@ -312,6 +312,9 @@ PkcStatus pkl_set_register(uint32_t kind, uint32_t reg, uint32_t value)
     case PKC_CPU_PC:
         m68k_setpc(value);
         fill_prefetch();
+        if (!pkl_parked_in_debugger()) {
+            pkl_stops_pending_pc(value);
+        }
         return PKC_OK;
     case PKC_CPU_SR:
         regs.sr = uae_u16(value);

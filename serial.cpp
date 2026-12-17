@@ -601,6 +601,9 @@ static void serdatcopy(void)
 	}
 	serdatshift_start = get_cycles();
 	serdatshift_masked = serdatshift & ((1 << bits) - 1);
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(serial_out, serdatshift_masked);
+#endif
 	data_in_serdat = 0;
 
 	if (seriallog > 0 || (consoleopen && seriallog < 0)) {

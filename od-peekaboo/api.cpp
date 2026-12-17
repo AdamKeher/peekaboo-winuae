@@ -44,7 +44,14 @@
 #include "layer.h"
 #include "peekaboo_version.h"
 
-extern void draw_denise_line_queue_flush(void); // drawing.cpp
+extern void draw_denise_line_queue_flush(void);
+// hostio.cpp (no UAE headers): the ports, their status and the serial output.
+extern int peekaboo_hostio_get_status(void* out, int size);
+extern int peekaboo_serial_set_port(const char* name);
+extern int peekaboo_parallel_set_output(const char* path);
+extern void peekaboo_serial_out_push(int c);
+extern int peekaboo_serial_out_drain(char* out, int max, uint64_t* first, uint64_t* lost);
+extern void peekaboo_serial_out_clear(void); // drawing.cpp
 extern int peekaboo_cartridge_kind(void);        // ar.cpp's accessor block
 extern int action_replay_freeze(void);           // ar.cpp
 
@@ -739,6 +746,12 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.flags |= PKC_CAP_DRIVE_TYPES; // peekaboo.drive.<n>.type in apply_config
     out.flags |= PKC_CAP_IDENTIFY_ROM | PKC_CAP_EXTRACT_ARCHIVE; // services.cpp
     out.knob_mask = uint64_t(1) << PKC_KNOB_STATE_CAPTURE;
+    out.knob_mask |= uint64_t(1) << PKC_KNOB_CLIPBOARD_SHARING;
+    out.flags |= PKC_CAP_HOST_PORTS;
+    out.snapshot_mask |= bit(PKC_SNAP_HOSTIO);
+    out.stream_mask |= bit(PKC_STREAM_SERIAL_OUT);
+    out.flags |= PKC_CAP_CLIPBOARD | PKC_CAP_CLIPBOARD_IFF;
+    out.snapshot_mask |= bit(PKC_SNAP_CLIPBOARD);
     out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
                      (1u << PKC_EVENT_DRIVE_MOTOR) | (1u << PKC_EVENT_DRIVE_WRITE) |
                      (1u << PKC_EVENT_GEOMETRY);
@@ -890,6 +903,10 @@ PkcStatus write_config(void)
     if (g_cd.set) {
         text += "; Peekaboo's core: CD0 before the first run\n";
         text += "cdimage0=" + (g_cd.path.empty() ? std::string() : "\"" + g_cd.path + "\",") + "\n";
+    }
+    if (pkl_clipboard_sharing()) {
+        text += "; Peekaboo's core: clipboard sharing, run by the boot ROM\n";
+        text += "clipboard_sharing=true\nboot_rom_uae=full\n";
     }
     text += "; Peekaboo's core: the host paces the machine\n";
     text += "warp=true\n";
@@ -1269,7 +1286,7 @@ Machine machine_kind(void)
 // One line of apply_config's text, checked before any is applied.
 struct ApplyLine
 {
-    enum Kind { Plain, Port, DriveType, Picture } kind = Plain;
+    enum Kind { Plain, Port, DriveType, Picture, HostPort } kind = Plain;
     std::string line;  // as given, for messages and the configuration
     std::string key;   // Plain: WinUAE's key; Picture: the peekaboo.picture.* key
     std::string value; // Plain, Picture: its value
@@ -1317,6 +1334,13 @@ PkcStatus parse_apply_line(const std::string& raw, int line_no, ApplyLine& out)
             return fail(PKC_E_CONFIG, where + ": not a key=value line");
         }
         out.kind = ApplyLine::Plain;
+        out.key = key;
+        out.value = value;
+        return PKC_OK;
+    }
+    if (key == "peekaboo.serial.port" || key == "peekaboo.parallel.output") {
+        // The host's ends of the ports (PKC_CAP_HOST_PORTS): taken up at the next frame end.
+        out.kind = ApplyLine::HostPort;
         out.key = key;
         out.value = value;
         return PKC_OK;
@@ -1420,7 +1444,8 @@ PkcStatus api_apply_config(PkcCore* core, const char* uae_lines, PkcApplyResult*
     bool plain = false;
     bool drives = false;
     for (const ApplyLine& line : lines) {
-        if (line.kind != ApplyLine::Port && line.kind != ApplyLine::Picture) {
+        if (line.kind != ApplyLine::Port && line.kind != ApplyLine::Picture &&
+            line.kind != ApplyLine::HostPort) {
             if (line.kind == ApplyLine::Plain) {
                 plain = true;
             } else {
@@ -1438,6 +1463,16 @@ PkcStatus api_apply_config(PkcCore* core, const char* uae_lines, PkcApplyResult*
         for (const ApplyLine& line : lines) {
             if (line.kind == ApplyLine::Port) {
                 g_port_device[line.n] = line.device;
+            }
+        }
+    }
+    // The host's port ends are kept across machines, as PuAE keeps them while it is loaded.
+    for (const ApplyLine& line : lines) {
+        if (line.kind == ApplyLine::HostPort) {
+            if (line.key == "peekaboo.serial.port") {
+                peekaboo_serial_set_port(line.value.c_str());
+            } else {
+                peekaboo_parallel_set_output(line.value.c_str());
             }
         }
     }
@@ -1951,6 +1986,31 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
         memcpy(rec, &g_geometry, sizeof(PkcDisplayGeometry));
         return PKC_OK;
     }
+    case PKC_SNAP_HOSTIO: {
+        // PuAE's struct adm_hostio_status, byte for byte (F13): hostio.cpp is its code.
+        const int full = peekaboo_hostio_get_status(nullptr, 0);
+        if (needed) {
+            *needed = size_t(full);
+        }
+        if (!rec || cap < size_t(full)) {
+            return fail(PKC_E_BUFFER, "get_snapshot: the record is too small");
+        }
+        peekaboo_hostio_get_status(rec, full);
+        return PKC_OK;
+    }
+    case PKC_SNAP_CLIPBOARD: {
+        if (needed) {
+            *needed = sizeof(PkcClipboardState);
+        }
+        if (!rec || cap < sizeof(PkcClipboardState)) {
+            return fail(PKC_E_BUFFER, "get_snapshot: the record is too small");
+        }
+        PkcClipboardState out{};
+        out.size = sizeof(PkcClipboardState);
+        pkl_clipboard_state(&out);
+        memcpy(rec, &out, sizeof(out));
+        return PKC_OK;
+    }
     case PKC_SNAP_FRAME_START: {
         if (needed) {
             *needed = sizeof(PkcFrameStart);
@@ -2191,6 +2251,27 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_watch_log_read(cursor, records, cap, info);
+    case PKC_STREAM_SERIAL_OUT: {
+        // Bytes, drained: each is handed out once.
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        uint64_t first = 0, lost = 0;
+        const int max = cap > 0x7FFFFFFF ? 0x7FFFFFFF : int(cap);
+        const int n = peekaboo_serial_out_drain(static_cast<char*>(records), max, &first, &lost);
+        *cursor = first + uint64_t(n);
+        if (info) {
+            info->record_size = 1;
+            info->count = uint32_t(n);
+            info->flags = lost ? PKC_STREAM_OVERFLOW : 0u;
+            info->first = first;
+            info->next = first + uint64_t(n);
+            info->lost = lost;
+            info->generation = 0;
+            info->extra = 0;
+        }
+        return PKC_OK;
+    }
     default:
         return unsupported("stream_read (this kind)");
     }
@@ -2213,6 +2294,9 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
         return PKC_OK;
     case PKC_STREAM_MEMWATCH:
         pkl_watch_log_clear();
+        return PKC_OK;
+    case PKC_STREAM_SERIAL_OUT:
+        peekaboo_serial_out_clear();
         return PKC_OK;
     default:
         return unsupported("stream_clear (this kind)");
@@ -2237,6 +2321,21 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
             g_frame_start.seq = 0;
         }
         return PKC_OK;
+    case PKC_KNOB_CLIPBOARD_SHARING:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        pkl_clipboard_set_sharing(value != 0);
+        switch (machine_kind()) {
+        case Machine::Pending:
+            return write_config();
+        case Machine::Running:
+            changed_prefs.clipboard_sharing = value != 0;
+            set_config_changed();
+            return PKC_OK;
+        default:
+            return PKC_OK;
+        }
     default:
         return unsupported("knob_set (this kind)");
     }
@@ -2256,6 +2355,12 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
             return fail(PKC_E_ARGUMENT, "knob_get: no such index");
         }
         *value = g_capture_armed.load() ? 1 : 0;
+        return PKC_OK;
+    case PKC_KNOB_CLIPBOARD_SHARING:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_get: no such index");
+        }
+        *value = pkl_clipboard_sharing() ? 1 : 0;
         return PKC_OK;
     default:
         return unsupported("knob_get (this kind)");
@@ -2293,8 +2398,29 @@ PkcStatus api_action(PkcCore* core, uint32_t kind, const void*, size_t)
         return unsupported("action (this kind)");
     }
 }
-PkcStatus api_clipboard_put(PkcCore*, uint32_t, const void*, size_t) { return unsupported("clipboard_put"); }
-PkcStatus api_clipboard_get(PkcCore*, uint32_t, void*, size_t, size_t*) { return unsupported("clipboard_get"); }
+// The host's clip waits for the Amiga half (the boot ROM's, once DOS is up) however early it
+// comes; the guest's last one is kept until the next.
+PkcStatus api_clipboard_put(PkcCore* core, uint32_t kind, const void* data, size_t len)
+{
+    if (PkcStatus s = check(core, "clipboard_put"); s != PKC_OK) {
+        return s;
+    }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "clipboard_put: not configured");
+    }
+    return pkl_clipboard_put(kind, data, len);
+}
+
+PkcStatus api_clipboard_get(PkcCore* core, uint32_t kind, void* buf, size_t cap, size_t* needed)
+{
+    if (PkcStatus s = check(core, "clipboard_get"); s != PKC_OK) {
+        return s;
+    }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "clipboard_get: not configured");
+    }
+    return pkl_clipboard_get(kind, buf, cap, needed);
+}
 PkcStatus api_cputest_begin(PkcCore*) { return unsupported("cputest_begin"); }
 PkcStatus api_cputest_run(PkcCore*, void*, size_t, const uint32_t*, size_t, const uint32_t*, uint8_t*, size_t) { return unsupported("cputest_run"); }
 PkcStatus api_cputest_end(PkcCore*) { return unsupported("cputest_end"); }
@@ -2533,6 +2659,10 @@ int pkl_audio_rate(void)
     return g_audio_rate;
 }
 
+// Parked inside debug(), at an instruction boundary; otherwise at a frame end, where a cycle-exact
+// CPU is mid-instruction.
+static bool g_parked_in_debugger = false;
+
 bool pkl_quit_requested(void)
 {
     return g_quit.load();
@@ -2552,7 +2682,20 @@ void pkl_park_stop(uint32_t reason, uint32_t condition, uint32_t cond_kind, uint
     g_stop.cond_kind = cond_kind;
     g_stop.fired = fired;
     g_stop.debug_break = debug_break;
+    g_parked_in_debugger = true;
     park(reason);
+    g_parked_in_debugger = false;
+}
+
+bool pkl_parked_in_debugger(void)
+{
+    return g_parked_in_debugger;
+}
+
+// serial.cpp's serdatcopy: each word the Amiga sends (PKC_STREAM_SERIAL_OUT).
+void peekaboo_hook_serial_out(int c)
+{
+    peekaboo_serial_out_push(c);
 }
 
 void peekaboo_hook_frame_end(void)
@@ -2562,6 +2705,7 @@ void peekaboo_hook_frame_end(void)
     pkl_stops_frame_end();
     pkl_media_hold_protection();
     pkl_pcmcia_frame_end();
+    pkl_hostio_frame_end();
     // Warp mode draws one frame in ten when the machine isn't cycle-exact (warpmode() in
     // inputdevice.cpp). The host needs every frame: the core is in warp only so that WinUAE
     // doesn't wait for real time.

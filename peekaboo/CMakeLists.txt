@@ -76,6 +76,8 @@ set(PEEKABOO_REPLACED
     od-unix/logging.cpp         # od-peekaboo/logging.cpp: the log goes to PkcHost::log, no console
     od-unix/support.cpp         # od-peekaboo/support.cpp: no signal handlers, quit comes from the host
     od-unix/screenshot.cpp      # od-peekaboo/screenshot.cpp: pictures come from get_frame(); no PIC0
+    od-unix/clipboard.cpp       # od-peekaboo/clipboard.cpp: the host's clipboard is the API, not the desktop's
+    od-unix/parallel.cpp        # od-peekaboo/hostio.cpp: the printer is a file the host names, never a command
     # od-peekaboo/stops.cpp is the remote debugger's seam (gdb_server.h): the API is its client
     gdb_monitor.cpp
     gdb_protocol.cpp
@@ -146,7 +148,9 @@ endif()
 # --- The library --------------------------------------------------------------------------------
 set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/api.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/clipboard.cpp"
     "${WINUAE_ROOT}/od-peekaboo/debugger.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/hostio.cpp"
     "${WINUAE_ROOT}/od-peekaboo/stops.cpp"
     "${WINUAE_ROOT}/od-peekaboo/inspect.cpp"
     "${WINUAE_ROOT}/od-peekaboo/logging.cpp"

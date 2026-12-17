@@ -120,9 +120,14 @@ constexpr uint64_t bit(uint32_t kind)
     return uint64_t(1) << kind;
 }
 
+// set_register(PC) at a frame end (pkl_stops_pending_pc): the PC to write at the next boundary.
+int64_t g_pending_pc = -1;
+bool g_pending_pc_trace = false; // no trace was on when it was asked for
+bool g_pending_pc_done = false;  // written: the next frame end drops the check it needed
+
 bool need_check(void)
 {
-    return g_trace_on || g_instructions.id || g_bootblock.id || g_fx || g_fu;
+    return g_trace_on || g_instructions.id || g_bootblock.id || g_fx || g_fu || g_pending_pc >= 0;
 }
 
 void fire(Own& own, uint32_t kind)
@@ -687,7 +692,15 @@ bool gdb_server_halted()
 }
 void gdb_server_poll() {}
 void gdb_server_input_frame() {}
-void gdb_server_guest_output(const char*, bool) {}
+// uaelib 86 (KPrintF through the UAE trap): the guest's text joins its serial output, as PuAE's
+// 0260 puts it there (hostio.cpp).
+extern void peekaboo_serial_out_push(int c);
+void gdb_server_guest_output(const char* text, bool)
+{
+    for (const char* p = text; p && *p; ++p) {
+        peekaboo_serial_out_push((unsigned char)*p);
+    }
+}
 void gdb_server_close() {}
 void gdb_server_reset() {}
 void gdb_server_begin_restore() {}
@@ -697,6 +710,15 @@ void gdb_server_monitor_complete(bool) {}
 bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
 {
     bool stop = false;
+    if (g_pending_pc >= 0) {
+        // debug() runs in do_specialties, after an instruction and before the next opcode is
+        // taken from the prefetch: the PC written here, with its prefetch, is the next one run.
+        pc = uaecptr(g_pending_pc);
+        m68k_setpc(pc);
+        fill_prefetch();
+        g_pending_pc = -1;
+        g_pending_pc_done = g_pending_pc_trace;
+    }
     if (g_trace_on) {
         trace_record(pc);
     }
@@ -1003,8 +1025,30 @@ void pkl_stops_resumed(void)
 
 static void run_deferred(void);
 
+// A frame end parks a cycle-exact CPU mid-instruction (custom.cpp's vsync, inside the cycles of
+// an instruction): the rest of it would move a PC written now on from there, and refill the
+// prefetch from the old instruction stream. WinUAE's own debugger writes the PC only inside
+// debug(), at a boundary; PuAE's frame ends are at one. So it is written now, for the snapshots,
+// and again at the next boundary, through debug()'s check of each instruction (F40).
+void pkl_stops_pending_pc(uint32_t pc)
+{
+    if (g_pending_pc < 0) {
+        g_pending_pc_trace = peekaboo_debug_trace_mode() == 0;
+    }
+    g_pending_pc = pc;
+    g_rearm = true;
+}
+
 void pkl_stops_frame_end(void)
 {
+    if (g_pending_pc_done) {
+        // The check the PC needed is over: off again, unless something else needs it.
+        g_pending_pc_done = false;
+        if (!need_check()) {
+            peekaboo_debug_cancel_trace();
+            g_rearm = true;
+        }
+    }
     g_frames++;
     g_trace_frame_begin = g_trace_frame_end;
     g_trace_frame_end = g_trace_pos;
@@ -1218,6 +1262,8 @@ void pkl_watch_log_clear(void)
 // A new machine: nothing of the old one's stops is left.
 void pkl_stops_forget(void)
 {
+    g_pending_pc = -1;
+    g_pending_pc_done = false;
     g_debug.clear();
     g_deferred.clear();
     for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam}) {
