@@ -76,6 +76,12 @@ set(PEEKABOO_REPLACED
     od-unix/logging.cpp         # od-peekaboo/logging.cpp: the log goes to PkcHost::log, no console
     od-unix/support.cpp         # od-peekaboo/support.cpp: no signal handlers, quit comes from the host
     od-unix/screenshot.cpp      # od-peekaboo/screenshot.cpp: pictures come from get_frame(); no PIC0
+    # od-peekaboo/stops.cpp is the remote debugger's seam (gdb_server.h): the API is its client
+    gdb_monitor.cpp
+    gdb_protocol.cpp
+    gdb_server.cpp
+    od-generic/gdb_transport.cpp
+    gdb_target.cpp
 )
 if(WIN32)
     # POSIX-only od-unix files; od-peekaboo/win32 has their Windows versions.
@@ -141,6 +147,7 @@ endif()
 set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/api.cpp"
     "${WINUAE_ROOT}/od-peekaboo/debugger.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/stops.cpp"
     "${WINUAE_ROOT}/od-peekaboo/inspect.cpp"
     "${WINUAE_ROOT}/od-peekaboo/logging.cpp"
     "${WINUAE_ROOT}/od-peekaboo/media.cpp"

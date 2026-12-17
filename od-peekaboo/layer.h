@@ -60,6 +60,30 @@ PkcStatus pkl_assemble(uint32_t addr, const char* text, uint16_t* words, size_t 
                        size_t* count);
 PkcStatus pkl_debug_command(const char* command, char* out, size_t cap, size_t* needed);
 
+/* stops.cpp: phase 2 group 2, WinUAE's debugger run by the API (core-api.md F19). `machine`: the
+ * machine has started (the tables can be written). */
+uint64_t pkl_stop_cond_mask(void);
+PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine);
+PkcStatus pkl_stop_remove(uint32_t id, bool machine);
+PkcStatus pkl_stop_list(uint32_t* ids, PkcStopCond* conds, size_t cap, size_t* count, bool machine);
+void pkl_stops_before_run(void);
+void pkl_stops_resumed(void);   // emulator thread: a park returned
+void pkl_stops_frame_end(void); // emulator thread
+bool pkl_stop_hit(void* rec, size_t cap, size_t* needed, PkcStatus* status);
+void pkl_cancel_trace(void);
+bool pkl_console_command(const char* command, std::string& out);
+PkcStatus pkl_trace_enable(bool on);
+void pkl_trace_clear(void);
+PkcStatus pkl_trace_read(uint32_t index, uint64_t* cursor, void* records, size_t cap,
+                         PkcStreamInfo* info);
+PkcStatus pkl_watch_log_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
+void pkl_watch_log_clear(void);
+void pkl_stops_forget(void);
+/* api.cpp, for stops.cpp (emulator thread): hand the machine to the host at a debugger stop. */
+void pkl_park_stop(uint32_t reason, uint32_t condition, uint32_t cond_kind, uint32_t fired,
+                   uint32_t debug_break);
+bool pkl_restore_pending(void);
+
 /* media.cpp: floppies with a machine (the host owns it), the drives' state and lamps. The
  * refresh runs on the emulator thread at each stop. */
 void pkl_drive_refresh(void);

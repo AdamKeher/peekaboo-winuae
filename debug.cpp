@@ -9776,3 +9776,52 @@ bool debug_sprintf(uaecptr addr, uae_u32 val, int size)
 	}
 	return true;
 }
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo's accessor (od-peekaboo/stops.cpp: the API runs this debugger; debug() stops through
+   the remote debugger's seam and its console loop never runs). The state that loop's tail and
+   its commands keep, which is file-static. */
+int peekaboo_debug_trace_mode(void)
+{
+	return trace_mode;
+}
+/* What debug()'s tail does when its console returns: check each instruction while anything
+   needs it (check: od-peekaboo has a check of its own armed). */
+void peekaboo_debug_resume(int check)
+{
+	inside_debugger = debugger_active = 0;
+	if (!trace_mode && check)
+		trace_mode = TRACE_CHECKONLY;
+	for (int i = 0; !trace_mode && i < BREAKPOINT_TOTAL; i++) {
+		if (bpnodes[i].enabled > 0)
+			trace_mode = TRACE_CHECKONLY;
+	}
+	debugging = trace_mode ? -1 : 0;
+	if (trace_mode)
+		set_special(SPCFLAG_BRK);
+}
+/* PuAE's 1450: a trace the host set and no longer wants; breakpoints stay. */
+void peekaboo_debug_cancel_trace(void)
+{
+	trace_mode = 0;
+}
+/* The console's z steps to the instruction after the PC, which its register dump sets. */
+void peekaboo_debug_set_nextpc(uaecptr pc)
+{
+	nextpc = pc;
+}
+/* fs v h: a stop at line v, colour clock h; -1 none. Returns whether one is armed. */
+int peekaboo_debug_beam(int set, int v, int h)
+{
+	if (set) {
+		debug_vpos = v;
+		debug_hpos = h;
+	}
+	return debug_vpos >= 0;
+}
+/* The access that last fired a watch. */
+const struct memwatch_node *peekaboo_debug_watch_hit(void)
+{
+	return &mwhit;
+}
+#endif

@@ -534,7 +534,6 @@ void park(uint32_t reason)
 {
     g_stop.size = sizeof(PkcStop);
     g_stop.reason = reason;
-    g_stop.condition = 0;
     g_stop.frame = g_frames;
     g_stop.vpos = uint32_t(vpos);
     g_stop.hpos = current_hpos();
@@ -564,6 +563,7 @@ void park(uint32_t reason)
 
     if (!g_quit.load()) {
         apply_input();
+        pkl_stops_resumed();
     }
 }
 
@@ -708,6 +708,13 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.snapshot_mask |= bit(PKC_SNAP_CPU) | bit(PKC_SNAP_CPU_EXT) | bit(PKC_SNAP_CIA) |
                          bit(PKC_SNAP_CUSTOM) | bit(PKC_SNAP_BEAM) | bit(PKC_SNAP_MACHINE);
     out.flags |= PKC_CAP_DEBUG_COMMAND | PKC_CAP_ASSEMBLE;
+    // Phase 2 group 2 (stops.cpp): a stop in WinUAE's debugger parks inside it, so the next run
+    // always goes on over the instruction it stopped at (PKC_RUN_STEP_OVER is how it is anyway).
+    out.cond_mask = pkl_stop_cond_mask();
+    out.flags |= PKC_CAP_STEP_OVER;
+    out.snapshot_mask |= bit(PKC_SNAP_STOP_HIT);
+    out.stream_mask |= bit(PKC_STREAM_CPU_TRACE) | bit(PKC_STREAM_MEMWATCH);
+    out.action_mask |= bit(PKC_ACTION_CANCEL_TRACE);
     // DF0-DF3; floppy write protection through media_set_flags. CD0, as PuAE's adm_cd_*.
     out.media_mask = 0xFu | (1u << PKC_MEDIA_CD0);
     out.flags |= PKC_CAP_MEDIA_FLAGS;
@@ -1019,6 +1026,14 @@ PkcStatus api_run(PkcCore* core, const PkcRunRequest* request, PkcStop* stop)
         return fail(PKC_E_UNSUPPORTED, "run: this `until` isn't implemented yet");
     }
     g_until = request->until;
+    // This run's stop record starts empty (PKC_RUN_STEP_OVER needs nothing: a debugger stop
+    // parks inside debug(), and the instruction it stopped at runs when the machine goes on).
+    g_stop.condition = 0;
+    g_stop.cond_kind = 0;
+    g_stop.fired = 0;
+    g_stop.debug_break = 0;
+    g_stop.frame_ended = 0;
+    pkl_stops_before_run();
 
     std::unique_lock<std::mutex> lock(g_mutex);
     g_owner = Owner::Emulator;
@@ -1879,6 +1894,11 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
         memcpy(rec, &out, sizeof(out));
         return PKC_OK;
     }
+    case PKC_SNAP_STOP_HIT: {
+        PkcStatus status = PKC_OK;
+        pkl_stop_hit(rec, cap, needed, &status);
+        return status;
+    }
     case PKC_SNAP_FRAME_START_STATE:
         // The savestate taken at the newest frame start (PKC_KNOB_STATE_CAPTURE arms it); its
         // PkcFrameStart::seq names it. Asked with cap 0 for the size.
@@ -1964,14 +1984,146 @@ PkcStatus api_debug_command(PkcCore* core, const char* command, char* out, size_
     if (PkcStatus s = machine_stopped(core, "debug_command"); s != PKC_OK) {
         return s;
     }
+    std::string own;
+    if (pkl_console_command(command, own)) {
+        if (cap) {
+            const size_t n = std::min(own.size(), cap - 1);
+            memcpy(out, own.data(), n);
+            out[n] = 0;
+            if (needed) {
+                *needed = n;
+            }
+        }
+        return PKC_OK;
+    }
     return pkl_debug_command(command, out, cap, needed);
 }
-PkcStatus api_stop_add(PkcCore*, const PkcStopCond*, uint32_t*) { return unsupported("stop_add"); }
-PkcStatus api_stop_remove(PkcCore*, uint32_t) { return unsupported("stop_remove"); }
-PkcStatus api_stop_list(PkcCore*, uint32_t*, PkcStopCond*, size_t, size_t*) { return unsupported("stop_list"); }
-PkcStatus api_stream_config(PkcCore*, uint32_t, uint32_t, const PkcStreamConfig*) { return unsupported("stream_config"); }
-PkcStatus api_stream_read(PkcCore*, uint32_t, uint32_t, uint64_t*, void*, size_t, PkcStreamInfo*) { return unsupported("stream_read"); }
-PkcStatus api_stream_clear(PkcCore*, uint32_t, uint32_t) { return unsupported("stream_clear"); }
+
+// Phase 2 group 2 (stops.cpp). The tables are written while the host owns the machine.
+bool machine_built(void)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_started && !g_exited;
+}
+
+PkcStatus api_stop_add(PkcCore* core, const PkcStopCond* cond, uint32_t* id)
+{
+    if (PkcStatus s = check(core, "stop_add"); s != PKC_OK) {
+        return s;
+    }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "stop_add: not configured");
+    }
+    if (!cond || !id || cond->size < offsetof(PkcStopCond, expr)) {
+        return fail(PKC_E_ARGUMENT, "stop_add: no condition or id");
+    }
+    return pkl_stop_add(cond, id, machine_built());
+}
+
+PkcStatus api_stop_remove(PkcCore* core, uint32_t id)
+{
+    if (PkcStatus s = check(core, "stop_remove"); s != PKC_OK) {
+        return s;
+    }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "stop_remove: not configured");
+    }
+    return pkl_stop_remove(id, machine_built());
+}
+
+PkcStatus api_stop_list(PkcCore* core, uint32_t* ids, PkcStopCond* conds, size_t cap,
+                        size_t* count)
+{
+    if (PkcStatus s = check(core, "stop_list"); s != PKC_OK) {
+        return s;
+    }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "stop_list: not configured");
+    }
+    if (!count) {
+        return fail(PKC_E_ARGUMENT, "stop_list: no count");
+    }
+    return pkl_stop_list(ids, conds, cap, count, machine_built());
+}
+
+PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
+                            const PkcStreamConfig* config)
+{
+    if (PkcStatus s = check(core, "stream_config"); s != PKC_OK) {
+        return s;
+    }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "stream_config: not configured");
+    }
+    if (!config || config->size < sizeof(PkcStreamConfig)) {
+        return fail(PKC_E_ARGUMENT, "stream_config: no config");
+    }
+    if (index != 0) {
+        return fail(PKC_E_ARGUMENT, "stream_config: no such index");
+    }
+    switch (kind) {
+    case PKC_STREAM_CPU_TRACE:
+        return pkl_trace_enable((config->flags & PKC_STREAM_ENABLE) != 0);
+    case PKC_STREAM_MEMWATCH:
+        return PKC_OK; // a LOG watch records as it is added
+    default:
+        return unsupported("stream_config (this kind)");
+    }
+}
+
+PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t* cursor,
+                          void* records, size_t cap, PkcStreamInfo* info)
+{
+    if (PkcStatus s = check(core, "stream_read"); s != PKC_OK) {
+        return s;
+    }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "stream_read: not configured");
+    }
+    if (!cursor || (!records && cap)) {
+        return fail(PKC_E_ARGUMENT, "stream_read: no cursor or records");
+    }
+    if (info && info->size < sizeof(PkcStreamInfo)) {
+        return fail(PKC_E_ARGUMENT, "stream_read: info too small");
+    }
+    switch (kind) {
+    case PKC_STREAM_CPU_TRACE:
+        if (index > 1) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_trace_read(index, cursor, records, cap, info);
+    case PKC_STREAM_MEMWATCH:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_watch_log_read(cursor, records, cap, info);
+    default:
+        return unsupported("stream_read (this kind)");
+    }
+}
+
+PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
+{
+    if (PkcStatus s = check(core, "stream_clear"); s != PKC_OK) {
+        return s;
+    }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "stream_clear: not configured");
+    }
+    if (index != 0) {
+        return fail(PKC_E_ARGUMENT, "stream_clear: no such index");
+    }
+    switch (kind) {
+    case PKC_STREAM_CPU_TRACE:
+        pkl_trace_clear();
+        return PKC_OK;
+    case PKC_STREAM_MEMWATCH:
+        pkl_watch_log_clear();
+        return PKC_OK;
+    default:
+        return unsupported("stream_clear (this kind)");
+    }
+}
 PkcStatus api_stream_payload(PkcCore*, uint32_t, uint64_t, void*, size_t, size_t*) { return unsupported("stream_payload"); }
 PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t value)
 {
@@ -2020,7 +2172,22 @@ PkcStatus api_rev_get_icount(PkcCore*, uint64_t*) { return unsupported("rev_get_
 PkcStatus api_rev_set_icount(PkcCore*, uint64_t) { return unsupported("rev_set_icount"); }
 PkcStatus api_rev_ring_pc(PkcCore*, uint64_t, uint32_t*) { return unsupported("rev_ring_pc"); }
 PkcStatus api_rev_ring_find(PkcCore*, uint64_t, uint64_t, const uint32_t*, size_t, uint64_t*) { return unsupported("rev_ring_find"); }
-PkcStatus api_action(PkcCore*, uint32_t, const void*, size_t) { return unsupported("action"); }
+PkcStatus api_action(PkcCore* core, uint32_t kind, const void*, size_t)
+{
+    if (PkcStatus s = check(core, "action"); s != PKC_OK) {
+        return s;
+    }
+    if (!g_configured) {
+        return fail(PKC_E_STATE, "action: not configured");
+    }
+    switch (kind) {
+    case PKC_ACTION_CANCEL_TRACE:
+        pkl_cancel_trace();
+        return PKC_OK;
+    default:
+        return unsupported("action (this kind)");
+    }
+}
 PkcStatus api_clipboard_put(PkcCore*, uint32_t, const void*, size_t) { return unsupported("clipboard_put"); }
 PkcStatus api_clipboard_get(PkcCore*, uint32_t, void*, size_t, size_t*) { return unsupported("clipboard_get"); }
 PkcStatus api_cputest_begin(PkcCore*) { return unsupported("cputest_begin"); }
@@ -2258,9 +2425,28 @@ bool pkl_quit_requested(void)
     return g_quit.load();
 }
 
+bool pkl_restore_pending(void)
+{
+    return g_restore_pending.load();
+}
+
+// stops.cpp, inside debug(): WinUAE's debugger stopped the machine. It waits here, inside
+// debug(), until the next run.
+void pkl_park_stop(uint32_t reason, uint32_t condition, uint32_t cond_kind, uint32_t fired,
+                   uint32_t debug_break)
+{
+    g_stop.condition = condition;
+    g_stop.cond_kind = cond_kind;
+    g_stop.fired = fired;
+    g_stop.debug_break = debug_break;
+    park(reason);
+}
+
 void peekaboo_hook_frame_end(void)
 {
     g_frames++;
+    g_stop.frame_ended = 1;
+    pkl_stops_frame_end();
     pkl_media_hold_protection();
     // Warp mode draws one frame in ten when the machine isn't cycle-exact (warpmode() in
     // inputdevice.cpp). The host needs every frame: the core is in warp only so that WinUAE
