@@ -45,6 +45,11 @@
 #include "peekaboo_version.h"
 
 extern void draw_denise_line_queue_flush(void);
+// WinUAE's own display and sound masks (drawing.cpp, debug.cpp, audio.cpp), which its debugger's
+// vm and vs commands set: phase 2 group 5's knobs.
+extern int debug_bpl_mask, debug_bpl_mask_one;
+extern uae_u32 debug_sprite_mask;
+extern int audio_channel_mask;
 // disk.cpp's accessor block: a track's sectors from the image (media_read_track).
 extern int peekaboo_disk_read_track(int num, int track, uae_u8* buf, int buflen);
 // hostio.cpp (no UAE headers): the ports, their status and the serial output.
@@ -749,9 +754,12 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.flags |= PKC_CAP_IDENTIFY_ROM | PKC_CAP_EXTRACT_ARCHIVE; // services.cpp
     out.knob_mask = uint64_t(1) << PKC_KNOB_STATE_CAPTURE;
     out.knob_mask |= uint64_t(1) << PKC_KNOB_CLIPBOARD_SHARING;
+    out.knob_mask |= (uint64_t(1) << PKC_KNOB_BITPLANE_MASK) | (uint64_t(1) << PKC_KNOB_SPRITE_MASK) |
+                     (uint64_t(1) << PKC_KNOB_AUDIO_CHANNEL_MASK);
     out.flags |= PKC_CAP_HOST_PORTS;
     out.snapshot_mask |= bit(PKC_SNAP_HOSTIO);
     out.stream_mask |= bit(PKC_STREAM_SERIAL_OUT);
+    out.stream_mask |= bit(PKC_STREAM_REG_WRITE) | bit(PKC_STREAM_IRQ);
     out.flags |= PKC_CAP_CLIPBOARD | PKC_CAP_CLIPBOARD_IFF;
     out.snapshot_mask |= bit(PKC_SNAP_CLIPBOARD);
     out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
@@ -932,6 +940,8 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
         g_configured = false;
         return PKC_OK;
     }
+    // A floppy line may be an IPF, which WinUAE opens as the machine starts.
+    pkl_caps_preload();
     if (g_started) {
         return fail(PKC_E_STATE, "configure: a machine already exists; destroy the core and "
                                  "reload the library to build another");
@@ -1952,6 +1962,15 @@ PkcStatus api_state_load(PkcCore* core, const void* buffer, size_t size)
         const std::vector<uint8_t> pixels = g_pixels;
         const PkcFrame frame = g_frame;
         const PkcDisplayGeometry geometry = g_geometry;
+        // Frame N + 1 began at the capture, where the frame-start hook stamped it (it doesn't
+        // run again for a frame begun before the restore): PKC_SNAP_FRAME_START says so, and
+        // the host's first window after the load starts there, the run-on's records in it.
+        {
+            uint32_t now = uint32_t(get_cycles() / CYCLE_UNIT);
+            const int past = vpos == 0 ? int(current_hpos()) - start_hpos : 0;
+            g_frame_start.size = sizeof(PkcFrameStart);
+            g_frame_start.cycle = past > 0 ? now - uint32_t(past) : now;
+        }
         PkcRunRequest request{};
         request.size = sizeof(request);
         request.until = PKC_UNTIL_FRAME_END;
@@ -2297,6 +2316,12 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_watch_log_read(cursor, records, cap, info);
+    case PKC_STREAM_REG_WRITE:
+    case PKC_STREAM_IRQ:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_events_read(kind, cursor, records, cap, info);
     case PKC_STREAM_SERIAL_OUT: {
         // Bytes, drained: each is handed out once.
         if (index != 0) {
@@ -2344,17 +2369,57 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
     case PKC_STREAM_SERIAL_OUT:
         peekaboo_serial_out_clear();
         return PKC_OK;
+    case PKC_STREAM_REG_WRITE:
+    case PKC_STREAM_IRQ:
+        pkl_events_clear(kind);
+        return PKC_OK;
     default:
         return unsupported("stream_clear (this kind)");
     }
 }
 PkcStatus api_stream_payload(PkcCore*, uint32_t, uint64_t, void*, size_t, size_t*) { return unsupported("stream_payload"); }
+// The sprite mask as debug_sprite_mask holds it: a sprite's two bits (its pair of planes in the
+// collision and priority words). Bits 16 and up are the vs command's override of ECS Denise's
+// superhires sprites 4 to 7, a hardware quirk, not a mask: they stay clear, so every sprite
+// shown is upstream's default, 0xffff.
+static uint32_t sprite_mask_bits(uint32_t mask)
+{
+    uint32_t bits = 0;
+    for (int i = 0; i < 8; i++) {
+        if (mask & (1u << i)) {
+            bits |= 3u << (i * 2);
+        }
+    }
+    return bits;
+}
+
 PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t value)
 {
     if (PkcStatus s = check(core, "knob_set"); s != PKC_OK) {
         return s;
     }
     switch (kind) {
+    // Group 5: WinUAE's own masks, read as each line is drawn and each sample mixed; any thread,
+    // machine or not, as PuAE's adm_set_* (which a new machine doesn't reset either).
+    case PKC_KNOB_BITPLANE_MASK:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        debug_bpl_mask = int(value & 0xFF);
+        debug_bpl_mask_one = 0;
+        return PKC_OK;
+    case PKC_KNOB_SPRITE_MASK:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        debug_sprite_mask = sprite_mask_bits(uint32_t(value & 0xFF));
+        return PKC_OK;
+    case PKC_KNOB_AUDIO_CHANNEL_MASK:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        audio_channel_mask = int(value & 0x0F);
+        return PKC_OK;
     case PKC_KNOB_STATE_CAPTURE:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_set: no such index");
@@ -2396,6 +2461,26 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
         return fail(PKC_E_ARGUMENT, "knob_get: no value");
     }
     switch (kind) {
+    case PKC_KNOB_BITPLANE_MASK:
+    case PKC_KNOB_SPRITE_MASK:
+    case PKC_KNOB_AUDIO_CHANNEL_MASK:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_get: no such index");
+        }
+        if (kind == PKC_KNOB_BITPLANE_MASK) {
+            *value = debug_bpl_mask & 0xFF;
+        } else if (kind == PKC_KNOB_AUDIO_CHANNEL_MASK) {
+            *value = audio_channel_mask & 0x0F;
+        } else {
+            int64_t mask = 0;
+            for (int i = 0; i < 8; i++) {
+                if (debug_sprite_mask & (3u << (i * 2))) {
+                    mask |= int64_t(1) << i;
+                }
+            }
+            *value = mask;
+        }
+        return PKC_OK;
     case PKC_KNOB_STATE_CAPTURE:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_get: no such index");

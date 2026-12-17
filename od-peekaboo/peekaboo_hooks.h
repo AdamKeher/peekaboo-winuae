@@ -41,6 +41,9 @@ void peekaboo_hook_pot_pullup(int port, int line, int* charge);
  * mappings the core hasn't: od-peekaboo says them again for what is in the ports. */
 void peekaboo_hook_input_rescanned(void);
 void peekaboo_hook_serial_out(int c);
+/* custom.cpp: a custom register written. custom_wput_1 passes copper_access (1: the copper's,
+ * which its own hook in custom_wput_copper has, with 2 and the copper's address). */
+void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int pc, int copper);
 #endif
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)
@@ -57,8 +60,21 @@ struct PeekabooScope_zfile_list
     PeekabooScope_zfile_list(const PeekabooScope_zfile_list&) = delete;
     PeekabooScope_zfile_list& operator=(const PeekabooScope_zfile_list&) = delete;
 };
+/* irq: newcpu.cpp's do_interrupt, around each Exception(nr + 24): made with the level, the PC
+ * and SR the interrupt finds, and at the end the handler's first instruction (od-peekaboo/
+ * events.cpp, PKC_STREAM_IRQ; PuAE's 1590). */
+struct PeekabooScope_irq
+{
+    explicit PeekabooScope_irq(int level);
+    ~PeekabooScope_irq();
+    PeekabooScope_irq(const PeekabooScope_irq&) = delete;
+    PeekabooScope_irq& operator=(const PeekabooScope_irq&) = delete;
+    int level;
+    unsigned int from;
+    unsigned short sr;
+};
 #endif
 
-#define PEEKABOO_HOOK_SCOPE(name) PeekabooScope_##name peekaboo_scope_##name
+#define PEEKABOO_HOOK_SCOPE(name, ...) PeekabooScope_##name peekaboo_scope_##name{__VA_ARGS__}
 
 #endif /* PEEKABOO_HOOKS_H */

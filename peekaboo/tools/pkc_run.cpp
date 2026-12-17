@@ -301,7 +301,19 @@ static bool check_table(const PkcApi* api, PkcCore* core, const PkcHost* host)
     expect("get_snapshot", api->get_snapshot(core, PKC_SNAP_CPU, 0, buf, sizeof buf, &needed));
     expect("stop_remove", api->stop_remove(core, 1));
     expect("stream_clear", api->stream_clear(core, PKC_STREAM_COPPER, 0));
-    expect("knob_get", api->knob_get(core, PKC_KNOB_BITPLANE_MASK, 0, &knob));
+    expect("knob_get", api->knob_get(core, PKC_KNOB_PROTECT, 0, &knob));
+    // The display and sound masks need no machine: the host sets them as it loads a core, before
+    // configure (AmigaEmulator::PushDisplayMasks), as PuAE's adm_set_* take them at any time.
+    if (api->knob_set(core, PKC_KNOB_BITPLANE_MASK, 0, 0x05) != PKC_OK ||
+        api->knob_get(core, PKC_KNOB_BITPLANE_MASK, 0, &knob) != PKC_OK || knob != 0x05 ||
+        api->knob_set(core, PKC_KNOB_BITPLANE_MASK, 0, 0xFF) != PKC_OK ||
+        api->knob_set(core, PKC_KNOB_SPRITE_MASK, 0, 0x81) != PKC_OK ||
+        api->knob_get(core, PKC_KNOB_SPRITE_MASK, 0, &knob) != PKC_OK || knob != 0x81 ||
+        api->knob_set(core, PKC_KNOB_SPRITE_MASK, 0, 0xFF) != PKC_OK ||
+        api->knob_get(core, PKC_KNOB_AUDIO_CHANNEL_MASK, 0, &knob) != PKC_OK || knob != 0x0F) {
+        fprintf(stderr, "pkc_run: the display and sound masks before configure\n");
+        ok = false;
+    }
     expect("rev_get_icount", api->rev_get_icount(core, &icount));
     expect("action", api->action(core, PKC_ACTION_FREEZE, nullptr, 0));
     expect("clipboard_get", api->clipboard_get(core, PKC_CLIP_TEXT, buf, sizeof buf, &needed));

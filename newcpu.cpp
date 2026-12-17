@@ -3563,6 +3563,9 @@ static void do_interrupt (int nr)
 	intlev_ack(nr);
 
 	for (;;) {
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK_SCOPE(irq, nr);
+#endif
 		Exception (nr + 24);
 		if (!currprefs.cpu_compatible || currprefs.cpu_model == 68060)
 			break;

@@ -4350,6 +4350,9 @@ static void custom_wput_copper(uaecptr pt, uaecptr addr, uae_u32 value, int noge
 #endif
 	copper_access = 1;
 	int reg = addr & 0x1fe;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(reg_write, reg, value, pt, 2);
+#endif
 	int c = get_reg_chip(reg);
 	if (c & 1) {
 		custom_wput_1(addr, value, 1 | 0x8000);
@@ -7730,6 +7733,9 @@ static int REGPARAM2 custom_wput_1(uaecptr addr, uae_u32 value, int noget)
 	value &= 0xffff;
 	custom_storage[addr >> 1].value = (uae_u16)value;
 	custom_storage[addr >> 1].pc = copper_access ? cop_state.ip | 1 : M68K_GETPC;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(reg_write, addr, value, custom_storage[addr >> 1].pc, copper_access);
+#endif
 #ifdef ACTION_REPLAY
 #ifdef ACTION_REPLAY_COMMON
 	ar_custom[addr + 0]=(uae_u8)(value >> 8);

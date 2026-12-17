@@ -29,7 +29,10 @@
 #include "layer.h"
 #ifdef CAPS
 #include "uae/caps.h"
+#include "uae/dlopen.h"
 #endif
+
+#include <cstdlib>
 
 #include <cstdio>
 #include <cstring>
@@ -117,6 +120,7 @@ Mounted g_mounted[kDrives];
 // disk instead, naming the library (Q8 #6). An IPF inside an archive isn't seen here.
 const char* ipf_refusal(const std::string& path)
 {
+    pkl_caps_preload();
     char magic[4] = {};
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) {
@@ -162,6 +166,27 @@ void remember(int n, const std::string& path)
 }
 
 } // namespace
+
+// The library the host names (AmigaEmulator::SetCapsImgEnv: ADM_CAPSIMG_PATH, which PuAE's caps.c
+// reads too) is loaded before caps_win32.cpp's own search, which then finds it: a library already
+// in the process answers its base name on Windows (capsimg.dll is CAPSImg.dll) and its soname on
+// Linux. Once a path; a path that fails is logged and WinUAE's search goes on as it would.
+void pkl_caps_preload(void)
+{
+#ifdef CAPS
+    static std::string tried;
+    const char* path = getenv("ADM_CAPSIMG_PATH");
+    if (!path || !*path || tried == path) {
+        return;
+    }
+    tried = path;
+    if (uae_dlopen(path)) {
+        write_log("CAPS: %s, which the host names\n", path);
+    } else {
+        write_log("CAPS: the host names %s, which doesn't load\n", path);
+    }
+#endif
+}
 
 // api.cpp's media_insert before the first run: the same refusal, for the configuration's disk.
 const char* pkl_media_ipf_refusal(const char* path)

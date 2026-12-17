@@ -119,6 +119,12 @@ void pkl_pcmcia_frame_end(void);
 void pkl_hostio_frame_end(void);
 // An IPF this core can't read (no CAPSImg): why, for media_insert; NULL otherwise (media.cpp).
 const char* pkl_media_ipf_refusal(const char* path);
+// The CAPSImg library the host names, loaded before WinUAE looks for its own (media.cpp).
+void pkl_caps_preload(void);
+// PKC_STREAM_REG_WRITE and PKC_STREAM_IRQ, position rings (events.cpp).
+PkcStatus pkl_events_read(uint32_t kind, uint64_t* cursor, void* records, size_t cap,
+                          PkcStreamInfo* info);
+void pkl_events_clear(uint32_t kind);
 // Whether the machine is parked inside debug() (a stop), at an instruction boundary.
 bool pkl_parked_in_debugger(void);
 // set_register(PC) at a frame end: written again at the next instruction boundary (stops.cpp).
