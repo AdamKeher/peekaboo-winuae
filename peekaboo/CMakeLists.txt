@@ -159,6 +159,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/smc.cpp"
     "${WINUAE_ROOT}/od-peekaboo/guestdbg.cpp"
     "${WINUAE_ROOT}/od-peekaboo/fault.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/paula.cpp"
     "${WINUAE_ROOT}/od-peekaboo/dma.cpp"
     "${WINUAE_ROOT}/od-peekaboo/hostio.cpp"
     "${WINUAE_ROOT}/od-peekaboo/events.cpp"

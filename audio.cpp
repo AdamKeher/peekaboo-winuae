@@ -1589,6 +1589,9 @@ static void setirq(int nr, int which)
 static void newsample(int nr, sample8_t sample)
 {
 	struct audio_channel_data *cdp = audio_channel + nr;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(audio_sample, nr, sample, cdp->data.audvol, int(cdp->per / CYCLE_UNIT), cdp->dmaenstore);
+#endif
 #if DEBUG_AUDIO > 0
 	if (!debugchannel(nr))
 		sample = 0;
@@ -3048,3 +3051,8 @@ void audio_cda_new_buffer(struct cd_audio_state *cas, uae_s16 *buffer, int lengt
 	if (cas->cda_streamid > 0)
 		audio_activate();
 }
+
+#ifdef PEEKABOO_CORE
+/* od-peekaboo/paula.cpp: bit 0 the LED filter, the rest the filter model (PuAE's 0190). */
+int peekaboo_audio_filter_state(void) { return (led_filter_on ? 1 : 0) | (sound_use_filter << 1); }
+#endif

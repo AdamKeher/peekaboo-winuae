@@ -112,6 +112,16 @@ static inline void peekaboo_hook_blit_nasty(unsigned int cycles)
         peekaboo_ft_nasty(cycles);
     }
 }
+/* Paula's telemetry (paula.cpp, PKC_STREAM_AUDIO; PuAE's 0190), flag-tested: audio.cpp's
+ * newsample(), each sample a channel takes. */
+extern int peekaboo_audio_trace_on;
+void peekaboo_audio_sample(int nr, int sample, int vol, int per, int dmaon);
+static inline void peekaboo_hook_audio_sample(int nr, int sample, int vol, int per, bool dmaon)
+{
+    if (peekaboo_audio_trace_on) {
+        peekaboo_audio_sample(nr, sample, vol, per, dmaon ? 1 : 0);
+    }
+}
 /* Every bus error the CPU is given, ours (fault.cpp) or the machine's own: newcpu.cpp's
  * hardware_exception2, UAE's common entry for them (events.cpp, PKC_STREAM_BUS; PuAE's 1690). */
 void peekaboo_hook_bus_error(unsigned int addr, bool read, bool ins, int size);

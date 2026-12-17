@@ -83,6 +83,13 @@ PkcStatus pkl_fault_bus_nodes(const uint32_t* starts, const uint32_t* ends, cons
 void pkl_fault_bus_hit(int rule, uint32_t addr, int size, int rwi, uint32_t value);
 PkcStatus pkl_fault_last(void* rec, size_t cap, size_t* needed);
 bool pkl_fault_injecting(void);
+
+/* paula.cpp: Paula's telemetry (PKC_STREAM_AUDIO; PuAE's 0180/0190) and PKC_SNAP_AUDIO_FILTER. */
+void pkl_audio_trace_enable(bool on);
+PkcStatus pkl_audio_trace_read(uint32_t channel, uint64_t* cursor, void* records, size_t cap,
+                               PkcStreamInfo* info);
+void pkl_audio_trace_clear(void);
+PkcStatus pkl_audio_filter(void* rec, size_t cap, size_t* needed);
 PkcStatus pkl_fault_disk_set(const void* data, size_t len);
 PkcStatus pkl_fault_get_block(bool disk, void* data, size_t cap, size_t* needed);
 uint64_t pkl_fault_rng(void);

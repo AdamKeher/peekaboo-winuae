@@ -765,6 +765,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_SERIAL_OUT);
     out.stream_mask |= bit(PKC_STREAM_REG_WRITE) | bit(PKC_STREAM_IRQ);
     out.stream_mask |= bit(PKC_STREAM_BUS); // every bus error (events.cpp)
+    out.stream_mask |= bit(PKC_STREAM_AUDIO);      // Paula's channels (paula.cpp)
+    out.snapshot_mask |= bit(PKC_SNAP_AUDIO_FILTER);
     out.stream_mask |= bit(PKC_STREAM_BPLPT) | bit(PKC_STREAM_SPRPT); // part E (events.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DMA_RECORD);                     // part E (dma.cpp)
     out.stream_mask |= bit(PKC_STREAM_CPU_WAIT);                       // part E (cpuwait.cpp)
@@ -2064,6 +2066,11 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
     case PKC_SNAP_CPU_WAIT_FRAME:
         // Index 0 the last whole frame, 1 the frame so far (cpuwait.cpp).
         return pkl_cpu_wait_frame(index, rec, cap, needed);
+    case PKC_SNAP_AUDIO_FILTER: // the LED filter and the model (paula.cpp)
+        if (!machine_built()) {
+            return fail(PKC_E_STATE, "get_snapshot: no machine");
+        }
+        return pkl_audio_filter(rec, cap, needed);
     case PKC_SNAP_FAULT_LAST: // the last bus fault: address, PC, kind; the count (fault.cpp)
         return pkl_fault_last(rec, cap, needed);
     case PKC_SNAP_GUEST_DEBUG_NAME: // index the slot, + 0x100 for a counter's (guestdbg.cpp)
@@ -2326,6 +2333,9 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
     switch (kind) {
     case PKC_STREAM_CPU_TRACE:
         return pkl_trace_enable((config->flags & PKC_STREAM_ENABLE) != 0);
+    case PKC_STREAM_AUDIO: // every channel; off empties the rings
+        pkl_audio_trace_enable((config->flags & PKC_STREAM_ENABLE) != 0);
+        return PKC_OK;
     case PKC_STREAM_SMC: // off forgets what ran
         if (!machine_built()) {
             return fail(PKC_E_STATE, "stream_config: no machine");
@@ -2380,6 +2390,8 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_trace_read(index, cursor, records, cap, info);
+    case PKC_STREAM_AUDIO: // index = the channel
+        return pkl_audio_trace_read(index, cursor, records, cap, info);
     case PKC_STREAM_SMC:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
@@ -2471,6 +2483,9 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
     switch (kind) {
     case PKC_STREAM_CPU_TRACE:
         pkl_trace_clear();
+        return PKC_OK;
+    case PKC_STREAM_AUDIO: // every channel
+        pkl_audio_trace_clear();
         return PKC_OK;
     case PKC_STREAM_SMC: // the findings; what ran is kept
         pkl_smc_clear();
