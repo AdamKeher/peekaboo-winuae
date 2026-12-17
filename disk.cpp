@@ -2961,6 +2961,9 @@ static void drive_write_data (drive *drv)
 		drv->buffered_side = 2;
 		return;
 	}
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(disk_dropwrite, int(drv - floppy), drv->cyl, side)) { drv->buffered_side = 2; return; }
+#endif
 	if (drv->writediskfile) {
 		drive_write_ext2 (drv->bigmfmbuf, drv->writediskfile, &drv->writetrackdata[tr],
 			floppy_writemode > 0 ? dsklength2 * 8 : drv->tracklen);
@@ -3953,6 +3956,9 @@ STATIC_INLINE bool iswrite(void)
 
 void DSKDAT(uae_u16 v)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(disk_word, &v);
+#endif
 	if (fifo_inuse[2]) {
 		write_log(_T("DSKDAT: FIFO overflow!\n"));
 		return;
@@ -4451,6 +4457,9 @@ static void disk_doupdate_read_nothing(int floppybits)
 
 static int disk_doupdate_read(drive *drv, int floppybits)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK_SCOPE(disk_read, int(drv - floppy), drv->cyl, side);
+#endif
 	/*
 	uae_u16 *mfmbuf = drv->bigmfmbuf;
 	dsksync = 0x4444;
@@ -4487,6 +4496,9 @@ static int disk_doupdate_read(drive *drv, int floppybits)
 			else
 				word |= getonebit(drv, drv->bigmfmbuf, drv->mfmpos, &inc);
 		}
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(disk_sync_bit, &word, dsksync);
+#endif
 
 		//write_log (_T("%08X bo=%d so=%d mfmpos=%d dma=%d\n"), (word & 0xffffff), bitoffset, syncoffset, drv->mfmpos, dma_enable);
 		if (doreaddma() < 0) {

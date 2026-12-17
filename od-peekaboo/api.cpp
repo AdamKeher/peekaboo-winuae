@@ -774,6 +774,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_GUEST_DEBUG) | bit(PKC_STREAM_FRAME_TIMING); // guestdbg.cpp
     out.snapshot_mask |= bit(PKC_SNAP_GUEST_DEBUG_NAME) | bit(PKC_SNAP_FRAME_TIMING_SITES);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_GUEST_DEBUG_ARG;
+    out.knob_mask |= (uint64_t(1) << PKC_KNOB_FAULT_BUS) | (uint64_t(1) << PKC_KNOB_FAULT_DISK);
+    out.snapshot_mask |= bit(PKC_SNAP_FAULT_LAST); // fault.cpp
     out.snapshot_mask |= bit(PKC_SNAP_COPPER);
     out.flags |= PKC_CAP_BLIT_DATA;
     out.snapshot_mask |= bit(PKC_SNAP_CPU_WAIT_FRAME);
@@ -2061,6 +2063,8 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
     case PKC_SNAP_CPU_WAIT_FRAME:
         // Index 0 the last whole frame, 1 the frame so far (cpuwait.cpp).
         return pkl_cpu_wait_frame(index, rec, cap, needed);
+    case PKC_SNAP_FAULT_LAST: // the last bus fault: address, PC, kind; the count (fault.cpp)
+        return pkl_fault_last(rec, cap, needed);
     case PKC_SNAP_GUEST_DEBUG_NAME: // index the slot, + 0x100 for a counter's (guestdbg.cpp)
         return pkl_guestdbg_name(index, rec, cap, needed);
     case PKC_SNAP_FRAME_TIMING_SITES:
@@ -2717,7 +2721,7 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
 }
 PkcStatus api_knob_set_block(PkcCore*, uint32_t kind, uint32_t index, const void* data, size_t len)
 {
-    if (kind != PKC_KNOB_PROTECT) {
+    if (kind != PKC_KNOB_PROTECT && kind != PKC_KNOB_FAULT_BUS && kind != PKC_KNOB_FAULT_DISK) {
         return unsupported("knob_set_block (this kind)");
     }
     if (index != 0) {
@@ -2729,9 +2733,32 @@ PkcStatus api_knob_set_block(PkcCore*, uint32_t kind, uint32_t index, const void
     if (!machine_built()) {
         return fail(PKC_E_STATE, "knob_set_block: no machine");
     }
+    if (kind == PKC_KNOB_FAULT_BUS) {
+        return pkl_fault_bus_set(data, len);
+    }
+    if (kind == PKC_KNOB_FAULT_DISK) {
+        return pkl_fault_disk_set(data, len);
+    }
     return pkl_protect_set(data, len);
 }
-PkcStatus api_knob_get_block(PkcCore*, uint32_t, uint32_t, void*, size_t, size_t*) { return unsupported("knob_get_block"); }
+// The fault tables as armed, each rule with its hits; the disk table after its seed (fault.cpp).
+PkcStatus api_knob_get_block(PkcCore*, uint32_t kind, uint32_t index, void* data, size_t cap,
+                             size_t* needed)
+{
+    if (needed) {
+        *needed = 0;
+    }
+    if (!needed || (!data && cap)) {
+        return fail(PKC_E_ARGUMENT, "knob_get_block: no needed or data");
+    }
+    if (kind != PKC_KNOB_FAULT_BUS && kind != PKC_KNOB_FAULT_DISK) {
+        return unsupported("knob_get_block (this kind)");
+    }
+    if (index != 0) {
+        return fail(PKC_E_ARGUMENT, "knob_get_block: no such index");
+    }
+    return pkl_fault_get_block(kind == PKC_KNOB_FAULT_DISK, data, cap, needed);
+}
 PkcStatus api_rev_get_icount(PkcCore*, uint64_t*) { return unsupported("rev_get_icount"); }
 PkcStatus api_rev_set_icount(PkcCore*, uint64_t) { return unsupported("rev_set_icount"); }
 PkcStatus api_rev_ring_pc(PkcCore*, uint64_t, uint32_t*) { return unsupported("rev_ring_pc"); }

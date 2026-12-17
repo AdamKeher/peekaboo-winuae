@@ -112,6 +112,30 @@ static inline void peekaboo_hook_blit_nasty(unsigned int cycles)
         peekaboo_ft_nasty(cycles);
     }
 }
+/* Floppy fault injection (fault.cpp, PuAE's 1680), flag-tested: disk.cpp's DMA read (the drive,
+ * as a scope around disk_doupdate_read; each bit in; each word for DSKDAT) and drive_write_data
+ * (true: the write does not land). */
+extern int peekaboo_fault_disk_on;
+void peekaboo_fault_disk_read(int drive, int cyl, int side);
+void peekaboo_fault_disk_word(unsigned short* w);
+void peekaboo_fault_disk_sync(unsigned short* w, unsigned short sync);
+bool peekaboo_fault_disk_dropwrite(int drive, int cyl, int side);
+static inline void peekaboo_hook_disk_word(unsigned short* w)
+{
+    if (peekaboo_fault_disk_on) {
+        peekaboo_fault_disk_word(w);
+    }
+}
+static inline void peekaboo_hook_disk_sync_bit(unsigned short* w, unsigned short sync)
+{
+    if (peekaboo_fault_disk_on) {
+        peekaboo_fault_disk_sync(w, sync);
+    }
+}
+static inline bool peekaboo_hook_disk_dropwrite(int drive, int cyl, int side)
+{
+    return peekaboo_fault_disk_on && peekaboo_fault_disk_dropwrite(drive, cyl, side);
+}
 static inline void peekaboo_hook_cpu_wait_done(void)
 {
     if (peekaboo_cw_on) {
@@ -156,6 +180,24 @@ struct PeekabooScope_bplcon1_scroll
     PeekabooScope_bplcon1_scroll& operator=(const PeekabooScope_bplcon1_scroll&) = delete;
     unsigned short* reg;
     unsigned short kept;
+};
+/* disk_read: disk.cpp's disk_doupdate_read, the drive a DMA read runs on (fault.cpp). */
+struct PeekabooScope_disk_read
+{
+    PeekabooScope_disk_read(int drive, int cyl, int side)
+    {
+        if (peekaboo_fault_disk_on) {
+            peekaboo_fault_disk_read(drive, cyl, side);
+        }
+    }
+    ~PeekabooScope_disk_read()
+    {
+        if (peekaboo_fault_disk_on) {
+            peekaboo_fault_disk_read(-1, 0, 0);
+        }
+    }
+    PeekabooScope_disk_read(const PeekabooScope_disk_read&) = delete;
+    PeekabooScope_disk_read& operator=(const PeekabooScope_disk_read&) = delete;
 };
 struct PeekabooScope_irq
 {

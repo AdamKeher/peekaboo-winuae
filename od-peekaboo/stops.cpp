@@ -115,6 +115,8 @@ bool g_protect_slot[MEMWATCH_TOTAL] = {};
 uint32_t g_protect_count = 0;
 // PKC_STREAM_SMC's memwatch nodes over the machine's RAM (smc.cpp).
 bool g_smc_slot[MEMWATCH_TOTAL] = {};
+// PKC_KNOB_FAULT_BUS's rules (fault.cpp): the rule + 1 a memwatch slot holds, 0 none.
+int g_fault_rule1[MEMWATCH_TOTAL] = {};
 std::deque<PkcMemwatchRecord> g_watch_log;
 uint64_t g_watch_next = 0; // records drained so far
 uint32_t g_watch_dropped = 0;
@@ -458,7 +460,8 @@ void sync(void)
         kept.push_back({foreign_id(PKC_COND_PC, uint32_t(i), sig), foreign_node(i), false, sig});
     }
     for (int i = 0; i < MEMWATCH_TOTAL; i++) {
-        if (mwnodes[i].size <= 0 || watch_owned[i] || g_protect_slot[i] || g_smc_slot[i]) {
+        if (mwnodes[i].size <= 0 || watch_owned[i] || g_protect_slot[i] || g_smc_slot[i] ||
+            g_fault_rule1[i]) {
             continue;
         }
         const std::string sig = watch_sig(i);
@@ -935,6 +938,52 @@ uint32_t pkl_protect_count(void)
     return g_protect_count;
 }
 
+// PKC_KNOB_FAULT_BUS: a remote, log-only memwatch node a rule over [start, end), for the CPU's
+// accesses its kinds name (1 read, 2 write, 4 fetch: memwatch's own rwi bits).
+PkcStatus pkl_fault_bus_nodes(const uint32_t* starts, const uint32_t* ends, const uint32_t* kinds,
+                              int count)
+{
+    sync();
+    int free_slots = 0;
+    for (int i = 0; i < MEMWATCH_TOTAL; i++) {
+        free_slots += (mwnodes[i].size <= 0 || g_fault_rule1[i]) ? 1 : 0;
+    }
+    if (count > free_slots) {
+        return pkl_fail(PKC_E_STATE, "knob_set_block: more bus fault rules than free watch slots "
+                                     "(WinUAE has 20, shared with the watchpoints)");
+    }
+    for (int i = 0; i < MEMWATCH_TOTAL; i++) {
+        if (g_fault_rule1[i]) {
+            mwnodes[i].size = 0;
+            g_fault_rule1[i] = 0;
+        }
+    }
+    if (count && !memwatch_enabled) {
+        initialize_memwatch(0);
+    }
+    int slot = 0;
+    for (int r = 0; r < count; r++) {
+        while (mwnodes[slot].size > 0) {
+            slot++;
+        }
+        memwatch_node& m = mwnodes[slot];
+        memset(&m, 0, sizeof(m));
+        m.addr = starts[r];
+        m.size = int(ends[r] - starts[r]);
+        m.rwi = int(kinds[r] & 7);
+        m.access_mask = ((kinds[r] & 1) ? MW_MASK_CPU_D_R : 0) |
+                        ((kinds[r] & 2) ? MW_MASK_CPU_D_W : 0) | ((kinds[r] & 4) ? MW_MASK_CPU_I : 0);
+        m.reg = 0xffffffff;
+        m.pc = 0xffffffff;
+        m.nobreak = 1;
+        m.remote = MW_REMOTE_LOG; // not saved in states
+        g_fault_rule1[slot] = r + 1;
+    }
+    memwatch_setup();
+    pkl_memwatch_release();
+    return PKC_OK;
+}
+
 // PKC_STREAM_SMC: remote, log-only memwatch nodes over each run of RAM banks (chip, slow, fast)
 // for the CPU's data writes, the blitter's D channel and disk DMA; gdb_target_watch_hit hands
 // their writes to smc.cpp. Off gives the slots back.
@@ -1024,6 +1073,10 @@ void gdb_target_watch_hit(int slot, uaecptr addr, int size, int rwi, uae_u32 sou
 {
     if (slot < 0 || slot >= MEMWATCH_TOTAL || !mwnodes[slot].nobreak) {
         return; // a watch that stops: gdb_target_stopped reads it
+    }
+    if (g_fault_rule1[slot]) {
+        pkl_fault_bus_hit(g_fault_rule1[slot] - 1, addr, size, rwi, value); // fault.cpp
+        return;
     }
     // F46: the cycle-exact blitter reports each D write twice, from record_dma_blit() and again
     // from blit_chipmem_agnus_wput(), on the same cycle; the first (with the fill and line masks)

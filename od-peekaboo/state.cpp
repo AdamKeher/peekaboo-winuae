@@ -44,7 +44,7 @@ bool peekaboo_hook_lean_save(void)
 namespace {
 
 constexpr char kMagic[4] = {'P', 'K', 'W', 'S'};
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3; // 3: the floppy fault generator
 // Room past the RAM for every other chunk: the chipset, CPU, FPU and MMU, the floppies' tracks
 // (DSD0-3, at most ~53 KB a drive with timing), the boards' own state, the file systems. An A500
 // running a boot block saves 17 KB past its RAM.
@@ -60,6 +60,7 @@ struct Header
     uint64_t audio_bytes; // Paula's block not yet handed over, after the stream
     int32_t start_hpos;   // taken at a frame start: the beam's hpos there (diagnostics); else -1
     uint32_t reserved;
+    uint64_t fault_rng; // the floppy fault generator (fault.cpp; PuAE's ADFI chunk)
 };
 
 uint32_t be32(const uint8_t* p)
@@ -171,6 +172,7 @@ void pkl_state_write_header(void* buffer, size_t stream, uint64_t frames, size_t
     h.frames = frames;
     h.audio_bytes = audio_bytes;
     h.start_hpos = start_hpos;
+    h.fault_rng = pkl_fault_rng();
     memcpy(buffer, &h, sizeof(h));
 }
 
@@ -205,5 +207,6 @@ bool pkl_state_read_header(const void* buffer, size_t size, size_t* stream, uint
     *frames = h.frames;
     *audio_bytes = size_t(h.audio_bytes);
     *start_hpos = h.start_hpos;
+    pkl_fault_set_rng(h.fault_rng);
     return true;
 }

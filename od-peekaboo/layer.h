@@ -75,6 +75,18 @@ void pkl_ft_bus_stall(uint32_t pc);
 void pkl_ft_blit_start(void);
 void pkl_ft_blit_done(void);
 
+/* fault.cpp: fault injection (PKC_KNOB_FAULT_BUS, PKC_KNOB_FAULT_DISK, PKC_SNAP_FAULT_LAST; PuAE's
+ * 1680). stops.cpp holds the bus rules' memwatch nodes. */
+PkcStatus pkl_fault_bus_set(const void* data, size_t len);
+PkcStatus pkl_fault_bus_nodes(const uint32_t* starts, const uint32_t* ends, const uint32_t* kinds,
+                              int count);
+void pkl_fault_bus_hit(int rule, uint32_t addr, int size, int rwi, uint32_t value);
+PkcStatus pkl_fault_last(void* rec, size_t cap, size_t* needed);
+PkcStatus pkl_fault_disk_set(const void* data, size_t len);
+PkcStatus pkl_fault_get_block(bool disk, void* data, size_t cap, size_t* needed);
+uint64_t pkl_fault_rng(void);
+void pkl_fault_set_rng(uint64_t rng);
+
 /* disklog.cpp: PKC_STREAM_DISK_DMA (payload: the bytes) and PKC_STREAM_DISK_WRITE; the DSKLEN
  * write's PC and source, from the reg_write hook. */
 void pkl_disk_trigger(uint32_t pc, bool copper);
