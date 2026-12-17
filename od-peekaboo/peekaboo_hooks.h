@@ -50,6 +50,33 @@ void peekaboo_hook_bplcon1_line(unsigned short *bplcon1);
 /* drawing.cpp, denise_thread(): the Denise thread's first line. It keeps to a core of its own in
  * the emulator thread's L3 cache (od-peekaboo/affinity.cpp, F44). */
 void peekaboo_hook_denise_thread(void);
+/* custom.cpp, dma_cycle(): cpu_wait in the loop, once for each colour clock the cycle-exact CPU
+ * waits for the chip bus (type: the slot's CYCLE_* owners); cpu_wait_done after it, once an
+ * access; cpu_wait_read (the access's mode) and cpu_wait_write before each dma_cycle() call.
+ * Inline and flag-tested: od-peekaboo/cpuwait.cpp (PKC_STREAM_CPU_WAIT) does the work. */
+extern int peekaboo_cw_on, peekaboo_cw_kind;
+void peekaboo_cw_wait(unsigned int type);
+void peekaboo_cw_access(void);
+static inline void peekaboo_hook_cpu_wait(unsigned int type)
+{
+    if (peekaboo_cw_on) {
+        peekaboo_cw_wait(type);
+    }
+}
+static inline void peekaboo_hook_cpu_wait_done(void)
+{
+    if (peekaboo_cw_on) {
+        peekaboo_cw_access();
+    }
+}
+static inline void peekaboo_hook_cpu_wait_read(int mode)
+{
+    peekaboo_cw_kind = (mode == 2 || mode == -2) ? 2 : 1; /* 2: an instruction fetch */
+}
+static inline void peekaboo_hook_cpu_wait_write(void)
+{
+    peekaboo_cw_kind = 3;
+}
 #endif
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)

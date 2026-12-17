@@ -766,6 +766,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_REG_WRITE) | bit(PKC_STREAM_IRQ);
     out.stream_mask |= bit(PKC_STREAM_BPLPT) | bit(PKC_STREAM_SPRPT); // part E (events.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DMA_RECORD);                     // part E (dma.cpp)
+    out.stream_mask |= bit(PKC_STREAM_CPU_WAIT);                       // part E (cpuwait.cpp)
+    out.snapshot_mask |= bit(PKC_SNAP_CPU_WAIT_FRAME);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_DEBUG_DMA;
     out.flags |= PKC_CAP_CLIPBOARD | PKC_CAP_CLIPBOARD_IFF;
     out.snapshot_mask |= bit(PKC_SNAP_CLIPBOARD);
@@ -2043,6 +2045,9 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
     case PKC_SNAP_MEMORY_MAP:
         (void)index;
         return pkl_memory_map(rec, cap, needed);
+    case PKC_SNAP_CPU_WAIT_FRAME:
+        // Index 0 the last whole frame, 1 the frame so far (cpuwait.cpp).
+        return pkl_cpu_wait_frame(index, rec, cap, needed);
     case PKC_SNAP_DMA_RECORD:
         // By pointer, valid until the next run, as PuAE's (dma.cpp).
         if (PkcStatus s = machine_stopped(core, "get_snapshot"); s != PKC_OK) {
@@ -2298,6 +2303,9 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
         return pkl_trace_enable((config->flags & PKC_STREAM_ENABLE) != 0);
     case PKC_STREAM_MEMWATCH:
         return PKC_OK; // a LOG watch records as it is added
+    case PKC_STREAM_CPU_WAIT:
+        pkl_cpu_wait_enable((config->flags & PKC_STREAM_ENABLE) != 0);
+        return PKC_OK;
     case PKC_STREAM_REG_WRITE:
     case PKC_STREAM_IRQ:
     case PKC_STREAM_BPLPT:
@@ -2334,6 +2342,23 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_watch_log_read(cursor, records, cap, info);
+    case PKC_STREAM_CPU_WAIT:
+        // No records: the data is PKC_SNAP_CPU_WAIT_FRAME, and `extra` the state.
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        if (info) {
+            const uint32_t state = pkl_cpu_wait_state();
+            info->record_size = 0;
+            info->count = 0;
+            info->flags = (state & 1) != 0 ? PKC_STREAM_CAPTURING : 0u;
+            info->first = *cursor;
+            info->next = *cursor;
+            info->lost = 0;
+            info->generation = 0;
+            info->extra = state;
+        }
+        return PKC_OK;
     case PKC_STREAM_REG_WRITE:
     case PKC_STREAM_IRQ:
     case PKC_STREAM_BPLPT:
@@ -2958,6 +2983,7 @@ void peekaboo_hook_frame_end(void)
 // on wasn't recorded.
 void peekaboo_hook_frame_start(void)
 {
+    pkl_cpu_wait_frame_start(); // the frame's CPU waits kept whole (cpuwait.cpp)
     // PuAE's 0440: line 0's colour clock, every frame (the capture's seq names a capture alone).
     g_frame_start.size = sizeof(PkcFrameStart);
     g_frame_start.cycle = uint32_t(get_cycles() / CYCLE_UNIT);

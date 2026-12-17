@@ -12700,12 +12700,18 @@ static void dma_cycle(int *ipl)
 		if (r->alloc <= 0) {
 			break;
 		}
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(cpu_wait, r->type);
+#endif
 		blt_info.nasty_cnt++;
 		*ipl = regs.ipl_pin;
 		do_cck(true);
 		/* bus was allocated to dma channel, wait for next cycle.. */
 	}
 	blt_info.nasty_cnt = 0;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(cpu_wait_done);
+#endif
 }
 
 static void sync_cycles(void)
@@ -12738,6 +12744,9 @@ uae_u32 wait_cpu_cycle_read(uaecptr addr, int mode)
 	x_do_cycles_pre(CYCLE_UNIT);
 
 	blt_info.nasty_cnt = blt_info.blit_interrupt_trigger && aga_mode ? -0x7fffffff : 0;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(cpu_wait_read, mode);
+#endif
 	dma_cycle(&ipl);
 
 #ifdef DEBUGGER
@@ -12811,6 +12820,9 @@ void wait_cpu_cycle_write(uaecptr addr, int mode, uae_u32 v)
 	x_do_cycles_pre(CYCLE_UNIT);
 
 	blt_info.nasty_cnt = blt_info.blit_interrupt_trigger && aga_mode ? -0x7fffffff : 0;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(cpu_wait_write);
+#endif
 	dma_cycle(&ipl);
 
 #ifdef DEBUGGER
@@ -12868,6 +12880,9 @@ uae_u32 wait_cpu_cycle_read_ce020(uaecptr addr, int mode)
 	// blitter busy bit has cleared but final D write has not yet completed in FMODE=0 + 7 planes lores
 	// screen mode.
 	blt_info.nasty_cnt = blt_info.blit_interrupt_trigger ? -0x7fffffff : 0;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(cpu_wait_read, mode);
+#endif
 	dma_cycle(&ipl);
 
 #ifdef DEBUGGER
@@ -12925,6 +12940,9 @@ void wait_cpu_cycle_write_ce020(uaecptr addr, int mode, uae_u32 v)
 	x_do_cycles_pre(CYCLE_UNIT);
 
 	blt_info.nasty_cnt = blt_info.blit_interrupt_trigger ? -0x7fffffff : 0;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(cpu_wait_write);
+#endif
 	dma_cycle(&ipl);
 
 #ifdef DEBUGGER

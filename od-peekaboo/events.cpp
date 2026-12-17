@@ -105,14 +105,6 @@ uint32_t pkl_beam_line(void)
     return uint32_t(line);
 }
 
-int pkl_winuae_vpos(int line, int hpos)
-{
-    if (hpos != 0) {
-        return line;
-    }
-    return line > 0 ? line - 1 : current_maxvpos() - 1;
-}
-
 namespace {
 
 // A BPLxPTL write, as PuAE's custom.c records it: the pointer it makes (the hook comes before

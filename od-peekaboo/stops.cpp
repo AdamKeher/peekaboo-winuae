@@ -926,7 +926,8 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
         if (!machine) {
             return pkl_fail(PKC_E_STATE, "stop_add: no machine");
         }
-        peekaboo_debug_beam(1, pkl_winuae_vpos(int(c.vpos), int(c.hpos)), int(c.hpos));
+        // WinUAE breaks at (line, 0) as its line starts (debug_hsync): PuAE's (line, 0) too.
+        peekaboo_debug_beam(1, int(c.vpos), int(c.hpos));
         break;
     }
     own->id = g_next_id++;

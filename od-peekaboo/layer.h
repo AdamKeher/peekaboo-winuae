@@ -29,8 +29,12 @@ void pkl_affinity_this_thread(void);
  * clock 0 still has the old line's number; PuAE's clock 0 is the new line's first (F45). Every
  * beam stamp the host gets goes through this. */
 uint32_t pkl_beam_line(void);
-/* Back: the WinUAE vpos of PuAE's (line, hpos), for a stop at a beam position. */
-int pkl_winuae_vpos(int line, int hpos);
+
+/* cpuwait.cpp: PKC_STREAM_CPU_WAIT and PKC_SNAP_CPU_WAIT_FRAME, PuAE's adm_cw_frame_t. */
+void pkl_cpu_wait_enable(bool on);
+uint32_t pkl_cpu_wait_state(void);
+void pkl_cpu_wait_frame_start(void);
+PkcStatus pkl_cpu_wait_frame(uint32_t index, void* rec, size_t cap, size_t* needed);
 
 /* dma.cpp: PKC_SNAP_DMA_RECORD (index 0 the last whole frame, 1 the one filling) and
  * PKC_KNOB_DEBUG_DMA, from WinUAE's DMA record. */
