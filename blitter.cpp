@@ -454,6 +454,9 @@ static void blitter_end(void)
 
 static void blitter_done_all(bool all)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(blit_end);
+#endif
 	blt_info.blit_main = 0;
 	blt_info.blit_queued = blitter_cycle_exact && !immediate_blits ? BLITTER_MAX_PIPELINED_CYCLES : 0;
 	blt_info.finishcycle_dmacon = get_cycles();
@@ -472,6 +475,9 @@ static void blit_chipmem_agnus_wput(uaecptr addr, uae_u32 w, uae_u32 typemask)
 		}
 #ifdef DEBUGGER
 		debug_putpeekdma_chipram(addr, w, typemask, 0x000);
+#endif
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(blit_write, addr, w);
 #endif
 		chipmem_wput_indirect(addr, w);
 		regs.chipset_latch_rw = w;
@@ -2046,6 +2052,9 @@ void do_blitter(int copper, uaecptr pc)
 	}
 #endif
 
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(blit_start);
+#endif
 	bltcon0_old = blt_info.bltcon0;
 	bltcon1_old = blt_info.bltcon1;
 

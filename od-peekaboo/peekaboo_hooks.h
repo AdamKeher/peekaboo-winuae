@@ -54,6 +54,20 @@ void peekaboo_hook_denise_thread(void);
  * waits for the chip bus (type: the slot's CYCLE_* owners); cpu_wait_done after it, once an
  * access; cpu_wait_read (the access's mode) and cpu_wait_write before each dma_cycle() call.
  * Inline and flag-tested: od-peekaboo/cpuwait.cpp (PKC_STREAM_CPU_WAIT) does the work. */
+/* blitter.cpp: blit_start at the top of do_blitter() (the BLTSIZE write's blit; a restart from a
+ * state isn't one), blit_end at the top of blitter_done_all() (BBUSY clears), blit_write in
+ * blit_chipmem_agnus_wput() (each word the blitter writes; inline, flag-tested). od-peekaboo/
+ * events.cpp, PKC_STREAM_BLIT, PuAE's adm_record_blit / _end / _write. */
+void peekaboo_hook_blit_start(void);
+void peekaboo_hook_blit_end(void);
+extern int peekaboo_blit_data_on;
+void peekaboo_blit_word(unsigned int addr, unsigned int w);
+static inline void peekaboo_hook_blit_write(unsigned int addr, unsigned int w)
+{
+    if (peekaboo_blit_data_on) {
+        peekaboo_blit_word(addr, w);
+    }
+}
 extern int peekaboo_cw_on, peekaboo_cw_kind;
 void peekaboo_cw_wait(unsigned int type);
 void peekaboo_cw_access(void);

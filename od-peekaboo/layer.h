@@ -30,6 +30,10 @@ void pkl_affinity_this_thread(void);
  * beam stamp the host gets goes through this. */
 uint32_t pkl_beam_line(void);
 
+/* events.cpp: PKC_STREAM_BLIT's words (PKC_STREAM_BLIT_DATA) on or off, and read back. */
+void pkl_blit_data_enable(bool on);
+size_t pkl_blit_data(uint64_t offset, void* buf, size_t count);
+
 /* cpuwait.cpp: PKC_STREAM_CPU_WAIT and PKC_SNAP_CPU_WAIT_FRAME, PuAE's adm_cw_frame_t. */
 void pkl_cpu_wait_enable(bool on);
 uint32_t pkl_cpu_wait_state(void);

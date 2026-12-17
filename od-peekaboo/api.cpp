@@ -767,6 +767,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_BPLPT) | bit(PKC_STREAM_SPRPT); // part E (events.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DMA_RECORD);                     // part E (dma.cpp)
     out.stream_mask |= bit(PKC_STREAM_CPU_WAIT);                       // part E (cpuwait.cpp)
+    out.stream_mask |= bit(PKC_STREAM_BLIT);                           // part E (events.cpp)
+    out.flags |= PKC_CAP_BLIT_DATA;
     out.snapshot_mask |= bit(PKC_SNAP_CPU_WAIT_FRAME);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_DEBUG_DMA;
     out.flags |= PKC_CAP_CLIPBOARD | PKC_CAP_CLIPBOARD_IFF;
@@ -2306,6 +2308,10 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
     case PKC_STREAM_CPU_WAIT:
         pkl_cpu_wait_enable((config->flags & PKC_STREAM_ENABLE) != 0);
         return PKC_OK;
+    case PKC_STREAM_BLIT:
+        // The blits are always logged; PKC_STREAM_BLIT_DATA captures the words each writes.
+        pkl_blit_data_enable((config->flags & PKC_STREAM_BLIT_DATA) != 0);
+        return PKC_OK;
     case PKC_STREAM_REG_WRITE:
     case PKC_STREAM_IRQ:
     case PKC_STREAM_BPLPT:
@@ -2363,6 +2369,7 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
     case PKC_STREAM_IRQ:
     case PKC_STREAM_BPLPT:
     case PKC_STREAM_SPRPT:
+    case PKC_STREAM_BLIT:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
@@ -2418,13 +2425,31 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
     case PKC_STREAM_IRQ:
     case PKC_STREAM_BPLPT:
     case PKC_STREAM_SPRPT:
+    case PKC_STREAM_BLIT:
         pkl_events_clear(kind);
         return PKC_OK;
     default:
         return unsupported("stream_clear (this kind)");
     }
 }
-PkcStatus api_stream_payload(PkcCore*, uint32_t, uint64_t, void*, size_t, size_t*) { return unsupported("stream_payload"); }
+PkcStatus api_stream_payload(PkcCore* core, uint32_t kind, uint64_t offset, void* buf,
+                             size_t count, size_t* written)
+{
+    if (PkcStatus s = check(core, "stream_payload"); s != PKC_OK) {
+        return s;
+    }
+    if (kind != PKC_STREAM_BLIT) {
+        return unsupported("stream_payload (this kind)");
+    }
+    if (!buf && count) {
+        return fail(PKC_E_ARGUMENT, "stream_payload: no buffer");
+    }
+    const size_t n = pkl_blit_data(offset, buf, count); // PkcBlitWord units
+    if (written) {
+        *written = n;
+    }
+    return PKC_OK;
+}
 // The sprite mask as debug_sprite_mask holds it: a sprite's two bits (its pair of planes in the
 // collision and priority words). Bits 16 and up are the vs command's override of ECS Denise's
 // superhires sprites 4 to 7, a hardware quirk, not a mask: they stay clear, so every sprite

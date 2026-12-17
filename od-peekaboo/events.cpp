@@ -18,6 +18,7 @@
 #include "custom.h"
 #include "events.h"
 #include "newcpu.h"
+#include "blitter.h"
 
 #include "peekaboo_core.h"
 #include "peekaboo_hooks.h"
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 // custom.cpp's Peekaboo block.
 uae_u16 peekaboo_custom_bplcon0(void);
@@ -54,6 +56,30 @@ uint32_t g_bplpt_generation = 0;
 PkcSprptRecord g_sprpt[kSprptRing];
 uint64_t g_sprpt_count = 0;
 uint32_t g_sprpt_generation = 0;
+
+// Blits, as PuAE's adm_record_blit / _end: the BLTSIZE write's line, clock, cycle and source
+// (the reg_write hook), the registers as do_blitter() starts it, the end when BBUSY clears.
+constexpr uint64_t kBlitRing = 512;
+static_assert(sizeof(PkcBlitRecord) == 72, "PuAE's adm_blit_event_t");
+PkcBlitRecord g_blit[kBlitRing];
+uint64_t g_blit_count = 0;
+uint32_t g_blit_generation = 0;
+PkcBlitRecord g_blit_pending{};
+bool g_blit_open = false; // started and not ended
+struct
+{
+    bool set;
+    uint16_t vpos, hpos;
+    uint32_t cycle;
+    uint8_t copper;
+} g_bltsize{};
+uint32_t g_blit_id = 0;
+// Each word the blitter writes, with its address (PKC_STREAM_BLIT_DATA): 512K slots, 4 MB, only
+// while captured; one blit takes at most 128K of them.
+constexpr uint32_t kBlitDataSlots = 1u << 19;
+constexpr uint32_t kBlitDataMaxPerBlit = 131072;
+std::vector<PkcBlitWord> g_blit_data;
+uint32_t g_blit_data_pos = 0;
 
 uint32_t cck_now()
 {
@@ -151,6 +177,10 @@ void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int
     } else if (reg >= 0x120 && reg < 0x140 && (reg & 2)) {
         record_sprpt(int(reg - 0x120) >> 2, value);
     }
+    if (reg == 0x058 || reg == 0x05E) { // BLTSIZE, BLTSIZH: where the blit starts, as PuAE's
+        g_bltsize = {true, uint16_t(pkl_beam_line()), uint16_t(current_hpos()), cck_now(),
+                     uint8_t(copper ? 1 : 0)};
+    }
     PkcRegWriteRecord& r = g_reg[g_reg_count % kRegRing];
     r.vpos = uint16_t(pkl_beam_line());
     r.hpos = uint16_t(current_hpos());
@@ -187,10 +217,116 @@ PeekabooScope_irq::~PeekabooScope_irq()
     g_irq_count++;
 }
 
+int peekaboo_blit_data_on = 0;
+
+void peekaboo_hook_blit_start(void)
+{
+    if (!g_bltsize.set) {
+        return; // a restore's restart, not a BLTSIZE write
+    }
+    g_bltsize.set = false;
+    PkcBlitRecord& e = g_blit_pending;
+    memset(&e, 0, sizeof(e));
+    e.vpos = g_bltsize.vpos;
+    e.hpos = g_bltsize.hpos;
+    e.bltapt = blt_info.bltapt;
+    e.bltbpt = blt_info.bltbpt;
+    e.bltcpt = blt_info.bltcpt;
+    e.bltdpt = blt_info.bltdpt;
+    e.bltcon0 = blt_info.bltcon0;
+    e.bltcon1 = blt_info.bltcon1;
+    e.bltsize = 0; // as PuAE's: the sizes are below
+    e.vblitsize = uint16_t(blt_info.vblitsize);
+    e.hblitsize = uint16_t(blt_info.hblitsize);
+    e.bltafwm = blt_info.bltafwm;
+    e.bltalwm = blt_info.bltalwm;
+    e.bltamod = uint16_t(blt_info.bltamod);
+    e.bltbmod = uint16_t(blt_info.bltbmod);
+    e.bltcmod = uint16_t(blt_info.bltcmod);
+    e.bltdmod = uint16_t(blt_info.bltdmod);
+    e.bltadat = blt_info.bltadat;
+    e.bltbdat = blt_info.bltbdat;
+    e.bltcdat = blt_info.bltcdat;
+    e.from_copper = g_bltsize.copper;
+    e.start_cycle = g_bltsize.cycle;
+    e.blit_id = ++g_blit_id;
+    e.data_offset = g_blit_data_pos;
+    g_blit_open = true;
+}
+
+void peekaboo_hook_blit_end(void)
+{
+    if (!g_blit_open) {
+        return;
+    }
+    g_blit_open = false;
+    g_blit_pending.end_cycle = cck_now();
+    g_blit[g_blit_count % kBlitRing] = g_blit_pending;
+    g_blit_count++;
+}
+
+void peekaboo_blit_word(unsigned int addr, unsigned int w)
+{
+    if (g_blit_data.empty() || g_blit_pending.data_words >= kBlitDataMaxPerBlit) {
+        return;
+    }
+    g_blit_data[g_blit_data_pos & (kBlitDataSlots - 1)] = {uint32_t(addr), uint16_t(w), 0};
+    g_blit_data_pos++;
+    g_blit_pending.data_words++;
+    // The last D write can come after BBUSY clears: the blit's record has it too.
+    if (!g_blit_open && g_blit_count > 0) {
+        PkcBlitRecord& last = g_blit[(g_blit_count - 1) % kBlitRing];
+        if (last.blit_id == g_blit_pending.blit_id) {
+            last.data_words = g_blit_pending.data_words;
+        }
+    }
+}
+
+void pkl_blit_data_enable(bool on)
+{
+    if (on) {
+        if (g_blit_data.empty()) {
+            g_blit_data.assign(kBlitDataSlots, PkcBlitWord{});
+        }
+        peekaboo_blit_data_on = 1;
+    } else {
+        peekaboo_blit_data_on = 0;
+        std::vector<PkcBlitWord>().swap(g_blit_data);
+        g_blit_data_pos = 0;
+    }
+}
+
+// One blit's words back, oldest first; none when the ring has gone past them.
+size_t pkl_blit_data(uint64_t offset, void* buf, size_t count)
+{
+    if (g_blit_data.empty() || !buf || count == 0 || offset > 0xFFFFFFFFu) {
+        return 0;
+    }
+    const uint32_t off = uint32_t(offset);
+    const uint32_t behind = g_blit_data_pos - off;
+    if (behind > kBlitDataSlots) {
+        return 0;
+    }
+    count = std::min<size_t>(count, behind);
+    PkcBlitWord* out = static_cast<PkcBlitWord*>(buf);
+    for (size_t i = 0; i < count; i++) {
+        out[i] = g_blit_data[(off + uint32_t(i)) & (kBlitDataSlots - 1)];
+    }
+    return count;
+}
+
 PkcStatus pkl_events_read(uint32_t kind, uint64_t* cursor, void* records, size_t cap,
                           PkcStreamInfo* info)
 {
     switch (kind) {
+    case PKC_STREAM_BLIT: {
+        const PkcStatus s = read_ring(g_blit, kBlitRing, g_blit_count, g_blit_generation, cursor,
+                                      records, cap, info);
+        if (info) {
+            info->extra = uint32_t(peekaboo_blit_data_on); // 1 while the words are captured
+        }
+        return s;
+    }
     case PKC_STREAM_REG_WRITE:
         return read_ring(g_reg, kRegRing, g_reg_count, g_reg_generation, cursor, records, cap,
                          info);
@@ -209,6 +345,11 @@ PkcStatus pkl_events_read(uint32_t kind, uint64_t* cursor, void* records, size_t
 void pkl_events_clear(uint32_t kind)
 {
     switch (kind) {
+    case PKC_STREAM_BLIT:
+        g_blit_count = 0;
+        g_blit_generation++;
+        g_blit_data_pos = 0;
+        break;
     case PKC_STREAM_REG_WRITE:
         g_reg_count = 0;
         g_reg_generation++;
