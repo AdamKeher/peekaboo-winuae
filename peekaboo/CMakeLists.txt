@@ -155,6 +155,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/clipboard.cpp"
     "${WINUAE_ROOT}/od-peekaboo/cpuwait.cpp"
     "${WINUAE_ROOT}/od-peekaboo/debugger.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/disklog.cpp"
     "${WINUAE_ROOT}/od-peekaboo/dma.cpp"
     "${WINUAE_ROOT}/od-peekaboo/hostio.cpp"
     "${WINUAE_ROOT}/od-peekaboo/events.cpp"

@@ -192,6 +192,9 @@ void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int
     } else if (reg >= 0x120 && reg < 0x140 && (reg & 2)) {
         record_sprpt(int(reg - 0x120) >> 2, value);
     }
+    if (reg == 0x024) { // DSKLEN: the transfer's PC and source, as PuAE's adm_disk_set_trigger
+        pkl_disk_trigger(copper ? (pc & ~1u) : uint32_t(regs.instruction_pc), copper != 0);
+    }
     if (reg == 0x058 || reg == 0x05E) { // BLTSIZE, BLTSIZH: where the blit starts, as PuAE's
         g_bltsize = {true, uint16_t(pkl_beam_line()), uint16_t(current_hpos()), cck_now(),
                      uint8_t(copper ? 1 : 0)};

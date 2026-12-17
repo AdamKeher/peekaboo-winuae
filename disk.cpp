@@ -2860,6 +2860,9 @@ static int drive_write_adf_amigados (drive *drv)
 	}
 	zfile_fseek (drv->diskfile, tid->offs, SEEK_SET);
 	zfile_fwrite (writebuffer, sizeof (uae_u8), drvsec * 512, drv->diskfile);
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(disk_write, (int)(drv - &floppy[0]), drv->cyl * 2 + side);
+#endif
 	return 0;
 }
 
@@ -3879,6 +3882,9 @@ void dumpdisk (const TCHAR *name)
 
 static void disk_dmafinished(void)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(disk_dma_end, dskpt, 0);
+#endif
 	INTREQ_INT(1, 1);
 	if (floppy_writemode > 0)
 		floppy_writemode = 0;
@@ -4922,6 +4928,9 @@ static void DSKLEN_2(uae_u16 v, int hpos)
 					drive_write_data (drv2);
 				}
 			}
+#ifdef PEEKABOO_CORE
+			PEEKABOO_HOOK(disk_dma_end, dskpt, 1);
+#endif
 			dskdmaen = DSKDMA_OFF;
 		}
 	}
@@ -5009,6 +5018,9 @@ static void DSKLEN_2(uae_u16 v, int hpos)
 			disk_dma_debugmsg ();
 		}
 	}
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(disk_dma_start, dr);
+#endif
 
 	for (dr = 0; dr < MAX_FLOPPY_DRIVES; dr++)
 		update_drive_gui (dr, false);
@@ -6466,6 +6478,19 @@ int peekaboo_disk_busy(int num)
 	if (drv->dskeject || drv->dskchange_time > 0)
 		return drv->newname[0] ? 1 : 2;
 	return 0;
+}
+/* od-peekaboo/disklog.cpp: a transfer as DSKLEN_2 starts it, and drive dr's head (-1: none). */
+void peekaboo_disk_dma_info(int dr, int *direction, uae_u32 *pt, int *len, int *cyl, int *sd, int *mfmpos, int *sync, int *turbo)
+{
+	drive *drv = dr >= 0 && dr < MAX_FLOPPY_DRIVES ? &floppy[dr] : NULL;
+	*direction = dskdmaen;
+	*pt = dskpt;
+	*len = dsklen;
+	*cyl = drv ? drv->cyl : 0;
+	*sd = side;
+	*mfmpos = drv ? drv->mfmpos : 0;
+	*sync = dsksync;
+	*turbo = drv ? (drv->useturbo || currprefs.floppy_speed == 0) : 0;
 }
 int peekaboo_disk_cylinder(int num)
 {

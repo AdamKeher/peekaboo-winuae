@@ -5514,6 +5514,9 @@ static bool dmal_emu_disk(struct rgabuf *rga, int slot, bool w, bool fast)
 			chipmem_wput_indirect(pt, dat);
 			regs.chipset_latch_rw = last_custom_value = dat;
 		}
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(disk_dma_word, pt, dat);
+#endif
 	}
 	return true;
 }

@@ -78,6 +78,14 @@ static inline bool peekaboo_hook_copper_held(void)
 {
     return peekaboo_copper_held != 0;
 }
+/* disk.cpp: disk_dma_start in DSKLEN_2() once the drive is chosen (dr 4: none), disk_dma_end in
+ * disk_dmafinished() and as DSKLEN aborts a transfer, disk_write as drive_write_adf_amigados()
+ * has written a track to the image; custom.cpp's dmal_emu_disk(): disk_dma_word after each word
+ * a read stores (od-peekaboo/disklog.cpp, PKC_STREAM_DISK_DMA and _DISK_WRITE). */
+void peekaboo_hook_disk_dma_start(int dr);
+void peekaboo_hook_disk_dma_end(unsigned int dskpt, int aborted);
+void peekaboo_hook_disk_dma_word(unsigned int addr, unsigned int w);
+void peekaboo_hook_disk_write(int drive, int track);
 extern int peekaboo_cw_on, peekaboo_cw_kind;
 void peekaboo_cw_wait(unsigned int type);
 void peekaboo_cw_access(void);

@@ -40,6 +40,14 @@ bool pkl_copper_step_take(uint32_t* ip, uint16_t* ir0, uint16_t* ir1, uint32_t* 
 void pkl_copper_release(void);
 PkcStatus pkl_copper_state(void* rec, size_t cap, size_t* needed);
 
+/* disklog.cpp: PKC_STREAM_DISK_DMA (payload: the bytes) and PKC_STREAM_DISK_WRITE; the DSKLEN
+ * write's PC and source, from the reg_write hook. */
+void pkl_disk_trigger(uint32_t pc, bool copper);
+PkcStatus pkl_disklog_read(uint32_t kind, uint64_t* cursor, void* records, size_t cap,
+                           PkcStreamInfo* info);
+void pkl_disklog_clear(uint32_t kind);
+size_t pkl_disklog_payload(uint64_t offset, void* buf, size_t count);
+
 /* events.cpp: PKC_STREAM_BLIT's words (PKC_STREAM_BLIT_DATA) on or off, and read back. */
 void pkl_blit_data_enable(bool on);
 size_t pkl_blit_data(uint64_t offset, void* buf, size_t count);

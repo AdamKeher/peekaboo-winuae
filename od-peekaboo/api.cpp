@@ -769,6 +769,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_CPU_WAIT);                       // part E (cpuwait.cpp)
     out.stream_mask |= bit(PKC_STREAM_BLIT);                           // part E (events.cpp)
     out.stream_mask |= bit(PKC_STREAM_COPPER);
+    out.stream_mask |= bit(PKC_STREAM_DISK_DMA) | bit(PKC_STREAM_DISK_WRITE); // (disklog.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_COPPER);
     out.flags |= PKC_CAP_BLIT_DATA;
     out.snapshot_mask |= bit(PKC_SNAP_CPU_WAIT_FRAME);
@@ -2321,6 +2322,8 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
     case PKC_STREAM_BPLPT:
     case PKC_STREAM_SPRPT:
     case PKC_STREAM_COPPER:
+    case PKC_STREAM_DISK_DMA:
+    case PKC_STREAM_DISK_WRITE:
         return PKC_OK; // always recorded, as PuAE records them
     default:
         return unsupported("stream_config (this kind)");
@@ -2380,6 +2383,12 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_events_read(kind, cursor, records, cap, info);
+    case PKC_STREAM_DISK_DMA:
+    case PKC_STREAM_DISK_WRITE:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_disklog_read(kind, cursor, records, cap, info);
     case PKC_STREAM_SERIAL_OUT: {
         // Bytes, drained: each is handed out once.
         if (index != 0) {
@@ -2435,6 +2444,10 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
     case PKC_STREAM_COPPER:
         pkl_events_clear(kind);
         return PKC_OK;
+    case PKC_STREAM_DISK_DMA: // the payload arena too
+    case PKC_STREAM_DISK_WRITE:
+        pkl_disklog_clear(kind);
+        return PKC_OK;
     default:
         return unsupported("stream_clear (this kind)");
     }
@@ -2445,11 +2458,18 @@ PkcStatus api_stream_payload(PkcCore* core, uint32_t kind, uint64_t offset, void
     if (PkcStatus s = check(core, "stream_payload"); s != PKC_OK) {
         return s;
     }
-    if (kind != PKC_STREAM_BLIT) {
+    if (kind != PKC_STREAM_BLIT && kind != PKC_STREAM_DISK_DMA) {
         return unsupported("stream_payload (this kind)");
     }
     if (!buf && count) {
         return fail(PKC_E_ARGUMENT, "stream_payload: no buffer");
+    }
+    if (kind == PKC_STREAM_DISK_DMA) {
+        const size_t n = pkl_disklog_payload(offset, buf, count); // bytes
+        if (written) {
+            *written = n;
+        }
+        return PKC_OK;
     }
     const size_t n = pkl_blit_data(offset, buf, count); // PkcBlitWord units
     if (written) {
