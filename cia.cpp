@@ -2601,6 +2601,9 @@ static void validate_cia(uaecptr addr, int write, uae_u8 val)
 	if (mask == 0xd000 && (addr & 1) != 0)
 		err = true;
 	if (err) {
+#ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(chipcheck, 10, addr & 0xffff, addr, val, 1, write))
+#endif
 		if (write) {
 			write_log(_T("Invalid CIA write %08x = %02x PC=%08x\n"), addr, val, M68K_GETPC);
 		} else {
@@ -2679,7 +2682,11 @@ static uae_u32 REGPARAM2 cia_bget(uaecptr addr)
 		return dummy_get(addr, 1, false, 0);
 
 #ifdef DEBUGGER
+#ifdef PEEKABOO_CORE
+	if (memwatch_access_validator || peekaboo_cc_on) {
+#else
 	if (memwatch_access_validator) {
+#endif
 		validate_cia(addr, 0, 0);
 	}
 #endif
@@ -2752,7 +2759,11 @@ static uae_u32 REGPARAM2 cia_wget(uaecptr addr)
 		return dummy_get_safe(addr, 2, false, 0);
 
 #ifdef DEBUGGER
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(chipcheck, 11, addr & 0xffff, addr, 0, 2, 0)) {
+#else
 	if (memwatch_access_validator) {
+#endif
 		write_log(_T("CIA word read %08x PC=%08x\n"), addr, M68K_GETPC);
 	}
 #endif
@@ -2861,7 +2872,11 @@ static void REGPARAM2 cia_bput(uaecptr addr, uae_u32 value)
 		return;
 
 #ifdef DEBUGGER
+#ifdef PEEKABOO_CORE
+	if (memwatch_access_validator || peekaboo_cc_on) {
+#else
 	if (memwatch_access_validator) {
+#endif
 		validate_cia(addr, 1, value);
 	}
 #endif
@@ -2912,7 +2927,11 @@ static void REGPARAM2 cia_wput(uaecptr addr, uae_u32 v)
 		return;
 
 #ifdef DEBUGGER
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(chipcheck, 11, addr & 0xffff, addr, v & 0xffff, 2, 1)) {
+#else
 	if (memwatch_access_validator) {
+#endif
 		write_log(_T("CIA word write %08x = %04x PC=%08x\n"), addr, v & 0xffff, M68K_GETPC);
 	}
 #endif

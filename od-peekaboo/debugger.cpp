@@ -252,7 +252,9 @@ PkcStatus pkl_debug_read(uint32_t space, uint32_t addr, void* buf, size_t len, u
                 return pkl_fail(PKC_E_NOT_FOUND, "read_memory: a register with no peek");
             }
         } else {
+            pkl_chipcheck_host(true); // not the program's: no chipset check
             v = uae_u16(custom_bank.wget(0xDFF000u + uae_u32(addr + i)));
+            pkl_chipcheck_host(false);
         }
         out[i] = uint8_t(v >> 8);
         out[i + 1] = uint8_t(v);
@@ -270,9 +272,11 @@ PkcStatus pkl_debug_write(uint32_t space, uint32_t addr, const void* buf, size_t
             return pkl_fail(PKC_E_ARGUMENT,
                             "write_memory: custom writes are whole words in 0x000-0x1FE");
         }
+        pkl_chipcheck_host(true);
         for (size_t i = 0; i < len; i += 2) {
             custom_bank.wput(0xDFF000u + uae_u32(addr + i), uae_u32(in[i]) << 8 | in[i + 1]);
         }
+        pkl_chipcheck_host(false);
         return PKC_OK;
     }
     if (space == PKC_SPACE_CIA) {
@@ -284,7 +288,9 @@ PkcStatus pkl_debug_write(uint32_t space, uint32_t addr, const void* buf, size_t
         }
         for (size_t i = 0; i < len; i++) {
             const uint32_t at = uint32_t(addr + i);
+            pkl_chipcheck_host(true);
             cia_bank.bput(cia_address(at >> 8, at & 0x0F), in[i]);
+            pkl_chipcheck_host(false);
         }
         return PKC_OK;
     }
@@ -297,7 +303,9 @@ PkcStatus pkl_set_register(uint32_t kind, uint32_t reg, uint32_t value)
         if ((reg & 1) || reg > 0x1FE) {
             return pkl_fail(PKC_E_ARGUMENT, "set_register: a custom register is 0x000-0x1FE");
         }
+        pkl_chipcheck_host(true);
         custom_bank.wput(0xDFF000u + reg, value & 0xFFFF);
+        pkl_chipcheck_host(false);
         return PKC_OK;
     }
     if (kind != PKC_REG_CPU) {

@@ -127,6 +127,22 @@ static inline void peekaboo_hook_audio_sample(int nr, int sample, int vol, int p
         peekaboo_audio_sample(nr, sample, vol, per, dmaon ? 1 : 0);
     }
 }
+/* The chipset checks (chipcheck.cpp, PKC_STREAM_CHIPCHECK; PuAE's 1500). WinUAE's access
+ * validator (debug.cpp's debug_check_reg and debug_invalid_reg, cia.cpp's validate_cia and CIA
+ * word accesses) runs while peekaboo_cc_on too; a returning hook before each of its write_log
+ * lines notes the finding and says whether the console's own validator wants the line. */
+extern int peekaboo_cc_on;
+extern int memwatch_access_validator;
+void peekaboo_chipcheck_note(int kind, unsigned int reg, unsigned int addr, unsigned int value,
+                             int size, int write);
+static inline bool peekaboo_hook_chipcheck(int kind, unsigned int reg, unsigned int addr,
+                                           unsigned int value, int size, int write)
+{
+    if (peekaboo_cc_on) {
+        peekaboo_chipcheck_note(kind, reg, addr, value, size, write);
+    }
+    return memwatch_access_validator != 0;
+}
 /* Every bus error the CPU is given, ours (fault.cpp) or the machine's own: newcpu.cpp's
  * hardware_exception2, UAE's common entry for them (events.cpp, PKC_STREAM_BUS; PuAE's 1690). */
 void peekaboo_hook_bus_error(unsigned int addr, bool read, bool ins, int size);

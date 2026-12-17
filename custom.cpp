@@ -7233,7 +7233,11 @@ static uae_u32 REGPARAM2 custom_wget_1(int hpos, uaecptr addr, int noput, bool i
 	write_log (_T("%d:%d:wget: %04X=%04X pc=%p\n"), current_hpos(), vpos, addr, addr & 0x1fe, m68k_getpc ());
 #endif
 #ifdef DEBUGGER
+#ifdef PEEKABOO_CORE
+	if (memwatch_access_validator || peekaboo_cc_on)
+#else
 	if (memwatch_access_validator)
+#endif
 		debug_check_reg(addr, 0, 0);
 #endif
 
@@ -7750,7 +7754,11 @@ static int REGPARAM2 custom_wput_1(uaecptr addr, uae_u32 value, int noget)
 #endif
 #endif
 #ifdef DEBUGGER
+#ifdef PEEKABOO_CORE
+	if (memwatch_access_validator || peekaboo_cc_on) {
+#else
 	if (memwatch_access_validator) {
+#endif
 		debug_check_reg(oaddr, 1, value);
 	}
 #endif

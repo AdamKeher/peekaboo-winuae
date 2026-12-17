@@ -4222,12 +4222,19 @@ void restore_debug_memwatch_finish (void)
 
 void debug_check_reg(uae_u32 addr, int write, uae_u16 v)
 {
+#ifdef PEEKABOO_CORE
+	if (!memwatch_access_validator && !peekaboo_cc_on)
+#else
 	if (!memwatch_access_validator)
+#endif
 		return;
 	int reg = addr & 0x1ff;
 	const struct customData *cd = &custd[reg >> 1];
 
 	if (((addr & 0xfe00) != 0xf000 && (addr & 0xffff0000) != 0) || ((addr & 0xffff0000) != 0 && (addr & 0xffff0000) != 0x00df0000) || (addr & 0x0600)) {
+#ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(chipcheck, 1, reg, addr, v, 2, write))
+#endif
 		write_log(_T("Mirror custom register %08x (%s) %s access. PC=%08x\n"), addr, cd->name, write ? _T("write") : _T("read"), M68K_GETPC);
 	}
 
@@ -4239,6 +4246,9 @@ void debug_check_reg(uae_u32 addr, int write, uae_u16 v)
 	if ((spc & CD_ECS_AGNUS) && !(currprefs.chipset_mask & CSMASK_ECS_AGNUS))
 		spc |= CD_NONE;
 	if (spc & CD_NONE) {
+#ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(chipcheck, 2, reg, addr, v, 2, write))
+#endif
 		write_log(_T("Non-existing custom register %04x (%s) %s access. PC=%08x\n"), reg, cd->name, write ? _T("write") : _T("read"), M68K_GETPC);
 		return;
 	}
@@ -4249,9 +4259,15 @@ void debug_check_reg(uae_u32 addr, int write, uae_u16 v)
 	}
 
 	if (write & !(spc & CD_WO)) {
+#ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(chipcheck, 3, reg, addr, v, 2, 1))
+#endif
 		write_log(_T("Write access to read-only custom register %04x (%s). PC=%08x\n"), reg, cd->name, M68K_GETPC);
 		return;
 	} else if (!write && (spc & CD_WO)) {
+#ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(chipcheck, 4, reg, addr, 0, 2, 0))
+#endif
 		write_log(_T("Read access from write-only custom register %04x (%s). PC=%08x\n"), reg, cd->name, M68K_GETPC);
 		return;
 	}
@@ -4260,6 +4276,9 @@ void debug_check_reg(uae_u32 addr, int write, uae_u16 v)
 		int idx = (currprefs.chipset_mask & CSMASK_AGA) ? 2 : (currprefs.chipset_mask & CSMASK_ECS_AGNUS) ? 1 : 0;
 		uae_u16 mask = cd->mask[idx];
 		if (v & ~mask) {
+#ifdef PEEKABOO_CORE
+			if (PEEKABOO_HOOK(chipcheck, 5, reg, addr, v & ~mask, 2, 1))
+#endif
 			write_log(_T("Unuset bits set %04x when writing custom register %04x (%s) PC=%08x\n"), v & ~mask, reg, cd->name, M68K_GETPC);
 		}
 	}
@@ -4271,6 +4290,9 @@ void debug_check_reg(uae_u32 addr, int write, uae_u16 v)
 				return;
 		}
 		if(addr >= currprefs.chipmem.size)
+#ifdef PEEKABOO_CORE
+			if (PEEKABOO_HOOK(chipcheck, 6, reg, addr, v, 2, write))
+#endif
 			write_log(_T("DMA pointer %04x (%s) set to invalid value %08x %s=%08x\n"), reg, cd->name, addr,
 				custom_storage[reg >> 1].pc & 1 ? _T("COP") : _T("PC"), custom_storage[reg >> 1].pc);
 	}
@@ -4278,8 +4300,15 @@ void debug_check_reg(uae_u32 addr, int write, uae_u16 v)
 
 void debug_invalid_reg(int reg, int size, uae_u16 v)
 {
+#ifdef PEEKABOO_CORE
+	if (!memwatch_access_validator && !peekaboo_cc_on)
+#else
 	if (!memwatch_access_validator)
+#endif
 		return;
+#ifdef PEEKABOO_CORE
+	const int full = reg;
+#endif
 	reg &= 0x1ff;
 	if (size == 1) {
 		if (reg == 2) // DMACONR low byte
@@ -4289,12 +4318,24 @@ void debug_invalid_reg(int reg, int size, uae_u16 v)
 	}
 	const struct customData *cd = &custd[reg >> 1];
 	if (size == -2 && (reg & 1)) {
+#ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(chipcheck, 9, reg, full, v, 2, 1))
+#endif
 		write_log(_T("Unaligned word write to register %04x (%s) val %04x PC=%08x\n"), reg, cd->name, v, M68K_GETPC);
 	} else if (size == -1) {
+#ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(chipcheck, 7, reg, full, v & 0xff, 1, 1))
+#endif
 		write_log(_T("Byte write to register %04x (%s) val %02x PC=%08x\n"), reg, cd->name, v & 0xff, M68K_GETPC);
 	} else if (size == 2 && (reg & 1)) {
+#ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(chipcheck, 9, reg, full, 0, 2, 0))
+#endif
 		write_log(_T("Unaligned word read from register %04x (%s) PC=%08x\n"), reg, cd->name, M68K_GETPC);
 	} else if (size == 1) {
+#ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(chipcheck, 8, reg, full, 0, 1, 0))
+#endif
 		write_log(_T("Byte read from register %04x (%s) PC=%08x\n"), reg, cd->name, M68K_GETPC);
 	}
 }

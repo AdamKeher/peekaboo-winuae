@@ -84,6 +84,12 @@ void pkl_fault_bus_hit(int rule, uint32_t addr, int size, int rwi, uint32_t valu
 PkcStatus pkl_fault_last(void* rec, size_t cap, size_t* needed);
 bool pkl_fault_injecting(void);
 
+/* chipcheck.cpp: the chipset checks (PKC_STREAM_CHIPCHECK; PuAE's 1500). */
+void pkl_chipcheck_host(bool begin);
+void pkl_chipcheck_enable(bool on);
+PkcStatus pkl_chipcheck_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
+void pkl_chipcheck_clear(void);
+
 /* events.cpp: PKC_STREAM_IDLE, Bartman's idle marks (PuAE's 0480). */
 void pkl_idle_record(bool start);
 

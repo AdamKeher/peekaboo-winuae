@@ -767,6 +767,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_BUS); // every bus error (events.cpp)
     out.stream_mask |= bit(PKC_STREAM_AUDIO);      // Paula's channels (paula.cpp)
     out.stream_mask |= bit(PKC_STREAM_IDLE);       // Bartman's idle marks (events.cpp)
+    out.stream_mask |= bit(PKC_STREAM_CHIPCHECK);  // the chipset checks (chipcheck.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_AUDIO_FILTER);
     // Bartman's uaelib gateway (bartman.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DEBUG_GATE) | bit(PKC_SNAP_DEBUG_RESOURCES);
@@ -2351,6 +2352,9 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
     case PKC_STREAM_AUDIO: // every channel; off empties the rings
         pkl_audio_trace_enable((config->flags & PKC_STREAM_ENABLE) != 0);
         return PKC_OK;
+    case PKC_STREAM_CHIPCHECK: // any time, as PuAE's adm_set_chipcheck
+        pkl_chipcheck_enable((config->flags & PKC_STREAM_ENABLE) != 0);
+        return PKC_OK;
     case PKC_STREAM_SMC: // off forgets what ran
         if (!machine_built()) {
             return fail(PKC_E_STATE, "stream_config: no machine");
@@ -2413,6 +2417,11 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_smc_read(cursor, records, cap, info);
+    case PKC_STREAM_CHIPCHECK:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_chipcheck_read(cursor, records, cap, info);
     case PKC_STREAM_GUEST_DEBUG:
     case PKC_STREAM_FRAME_TIMING:
         if (index != 0) {
@@ -2506,6 +2515,9 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
         return PKC_OK;
     case PKC_STREAM_SMC: // the findings; what ran is kept
         pkl_smc_clear();
+        return PKC_OK;
+    case PKC_STREAM_CHIPCHECK:
+        pkl_chipcheck_clear();
         return PKC_OK;
     case PKC_STREAM_GUEST_DEBUG:
         pkl_guestdbg_clear();
