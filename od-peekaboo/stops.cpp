@@ -955,8 +955,8 @@ bool gdb_server_stop(const char*)
 
 void gdb_target_exception(int nr)
 {
-    if (g_quiet) {
-        return;
+    if (g_quiet || pkl_cputest_on()) {
+        return; // a replay of history, or the CPU test mode's instruction (cputest.cpp)
     }
     if (g_exception.id && nr >= 0 && nr < 64 && (g_exception.c.vectors >> nr) & 1) {
         // Stop before the handler's first instruction, as WinUAE's own exception break does.

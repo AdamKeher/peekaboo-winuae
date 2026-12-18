@@ -137,6 +137,12 @@ void pkl_chipset_note_line(const std::string& line);
 /* cdtrace.cpp: PKC_STREAM_CD, the CD32 drive's commands (PuAE's 1690, part D2). */
 PkcStatus pkl_cdtrace_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
 void pkl_cdtrace_clear(void);
+/* cputest.cpp: the CPU test mode (PuAE's 1700, part D3). */
+bool pkl_cputest_on(void);
+PkcStatus pkl_cputest_begin(void);
+PkcStatus pkl_cputest_run(void* state, size_t state_size, const uint32_t* ram, size_t ram_count,
+                          const uint32_t* read_addrs, uint8_t* read_out, size_t read_count);
+PkcStatus pkl_cputest_end(void);
 PkcStatus pkl_fault_disk_set(const void* data, size_t len);
 PkcStatus pkl_fault_get_block(bool disk, void* data, size_t cap, size_t* needed);
 uint64_t pkl_fault_rng(void);

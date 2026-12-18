@@ -62,6 +62,11 @@ void peekaboo_hook_cd_reply_queued(const unsigned char *buf, int len);
 void peekaboo_hook_cd_reply_done(void);
 void peekaboo_hook_cd_unit(void);
 void peekaboo_hook_cd_toc_entry(void);
+/* newcpu.cpp: cpu_halt() (a double bus fault) and cpureset() (the RESET instruction) while the CPU
+ * test mode is on (od-peekaboo/cputest.cpp, PuAE's 1700, the finishing run's part D3): noted, and
+ * true, so neither halts nor resets the machine. False while the mode is off. */
+bool peekaboo_hook_cputest_halt(void);
+bool peekaboo_hook_cputest_reset(void);
 /* custom.cpp: a custom register written. custom_wput_1 passes copper_access (1: the copper's,
  * which its own hook in custom_wput_copper has, with 2 and the copper's address). */
 void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int pc, int copper);

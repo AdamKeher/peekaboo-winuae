@@ -760,6 +760,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     // Group 8 (rev.cpp): the four rev_* calls, the ICOUNT stop, the ring, quiet mode and the write
     // log. On a machine whose CPU loop doesn't count (68020 and later, for now) each refuses.
     out.flags |= PKC_CAP_REVERSE;
+    out.flags |= PKC_CAP_CPUTEST; // the CPU test mode (cputest.cpp, the finishing run's part D3)
     out.snapshot_mask |= bit(PKC_SNAP_STOP_HIT);
     out.stream_mask |= bit(PKC_STREAM_CPU_TRACE) | bit(PKC_STREAM_MEMWATCH);
     out.action_mask |= bit(PKC_ACTION_CANCEL_TRACE);
@@ -1120,6 +1121,9 @@ PkcStatus api_run(PkcCore* core, const PkcRunRequest* request, PkcStop* stop)
     }
     if (!g_configured) {
         return fail(PKC_E_STATE, "run: not configured");
+    }
+    if (pkl_cputest_on()) {
+        return fail(PKC_E_STATE, "run: the CPU test mode is on (cputest_end first)");
     }
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -3134,9 +3138,39 @@ PkcStatus api_clipboard_get(PkcCore* core, uint32_t kind, void* buf, size_t cap,
     }
     return pkl_clipboard_get(kind, buf, cap, needed);
 }
-PkcStatus api_cputest_begin(PkcCore*) { return unsupported("cputest_begin"); }
-PkcStatus api_cputest_run(PkcCore*, void*, size_t, const uint32_t*, size_t, const uint32_t*, uint8_t*, size_t) { return unsupported("cputest_run"); }
-PkcStatus api_cputest_end(PkcCore*) { return unsupported("cputest_end"); }
+// The CPU test mode (cputest.cpp, PuAE's 1700, the finishing run's part D3): the machine parked.
+PkcStatus api_cputest_begin(PkcCore* core)
+{
+    if (PkcStatus s = check(core, "cputest_begin"); s != PKC_OK) {
+        return s;
+    }
+    if (!machine_built()) {
+        return fail(PKC_E_STATE, "cputest_begin: no machine");
+    }
+    return pkl_cputest_begin();
+}
+PkcStatus api_cputest_run(PkcCore* core, void* state, size_t state_size, const uint32_t* ram,
+                          size_t ram_count, const uint32_t* read_addrs, uint8_t* read_out,
+                          size_t read_count)
+{
+    if (PkcStatus s = check(core, "cputest_run"); s != PKC_OK) {
+        return s;
+    }
+    if (!machine_built()) {
+        return fail(PKC_E_STATE, "cputest_run: no machine");
+    }
+    return pkl_cputest_run(state, state_size, ram, ram_count, read_addrs, read_out, read_count);
+}
+PkcStatus api_cputest_end(PkcCore* core)
+{
+    if (PkcStatus s = check(core, "cputest_end"); s != PKC_OK) {
+        return s;
+    }
+    if (!machine_built()) {
+        return fail(PKC_E_STATE, "cputest_end: no machine");
+    }
+    return pkl_cputest_end();
+}
 PkcStatus api_identify_rom(const char* path, const char* key_dir, PkcRomInfo* info)
 {
     return pkl_identify_rom(path, key_dir, info);

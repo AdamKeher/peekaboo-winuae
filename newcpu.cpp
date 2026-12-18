@@ -5840,6 +5840,9 @@ void cpu_inreset(void)
 
 void cpu_halt(int id)
 {
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(cputest_halt)) return;
+#endif
 	// id < 0: m68k halted, PPC active.
 	// id > 0: emulation halted.
 	if (!regs.halted) {
@@ -8126,6 +8129,9 @@ void exception2_fetch(uae_u32 opcode, int offset, int pcoffset)
 
 bool cpureset (void)
 {
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(cputest_reset)) return false;
+#endif
     /* RESET hasn't increased PC yet, 1 word offset */
 	uaecptr pc;
 	uaecptr ksboot = 0xf80002 - 2;
