@@ -38,6 +38,7 @@
 #include "video.h"
 #include "xwin.h"
 #include "winuae_version.h"
+#include "uae/vm.h"
 
 #include "peekaboo_core.h"
 
@@ -547,7 +548,21 @@ void emulator_thread_main(void)
         argv.push_back(arg.data());
     }
     argv.push_back(nullptr);
+    // The natmem reservation, before any configuration is read, as main() makes it through
+    // target_main_handle_early(): it sets max_z3fastmem, which fixup_prefs() cuts a Zorro III
+    // RTG board or Z3 chip RAM down to (core-api.md F53). Without it an RTG board came out at 0.
+    if (!preinit_shm()) {
+        write_log(_T("PEEKABOO: no natmem reservation; Zorro III boards will not fit\n"));
+    }
     real_main(int(argv.size() - 1), argv.data());
+    // The image is unloaded after this thread (one machine an image, F23): give the address
+    // space back rather than leave gigabytes reserved in the host for every machine it made.
+    if (natmem_reserved) {
+        free_shm();
+        uae_vm_free(natmem_reserved, natmem_reserved_size);
+        natmem_reserved = nullptr;
+        natmem_offset = nullptr;
+    }
 
     std::lock_guard<std::mutex> lock(g_mutex);
     g_exited = true;
@@ -780,6 +795,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_IDLE);       // Bartman's idle marks (events.cpp)
     out.stream_mask |= bit(PKC_STREAM_CHIPCHECK);  // the chipset checks (chipcheck.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_AUDIO_FILTER);
+    out.snapshot_mask |= bit(PKC_SNAP_RTG); // the RTG board and its mode (rtg.cpp, F53)
     // Bartman's uaelib gateway (bartman.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DEBUG_GATE) | bit(PKC_SNAP_DEBUG_RESOURCES);
     out.action_mask |= bit(PKC_ACTION_CLEAR_DEBUG_RESOURCES);
@@ -2114,6 +2130,11 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
             return fail(PKC_E_STATE, "get_snapshot: no machine");
         }
         return pkl_audio_filter(rec, cap, needed);
+    case PKC_SNAP_RTG: // the RTG board and the mode on its screen (rtg.cpp, F53)
+        if (!machine_built()) {
+            return fail(PKC_E_STATE, "get_snapshot: no machine");
+        }
+        return pkl_rtg_state(rec, cap, needed);
     case PKC_SNAP_FAULT_LAST: // the last bus fault: address, PC, kind; the count (fault.cpp)
         return pkl_fault_last(rec, cap, needed);
     case PKC_SNAP_GUEST_DEBUG_NAME: // index the slot, + 0x100 for a counter's (guestdbg.cpp)

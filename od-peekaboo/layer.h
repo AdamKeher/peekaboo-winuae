@@ -123,6 +123,8 @@ PkcStatus pkl_audio_trace_read(uint32_t channel, uint64_t* cursor, void* records
                                PkcStreamInfo* info);
 void pkl_audio_trace_clear(void);
 PkcStatus pkl_audio_filter(void* rec, size_t cap, size_t* needed);
+/* rtg.cpp: PKC_SNAP_RTG, the RTG board and its mode (PuAE's adm_get_rtg_state; F53). */
+PkcStatus pkl_rtg_state(void* rec, size_t cap, size_t* needed);
 PkcStatus pkl_fault_disk_set(const void* data, size_t len);
 PkcStatus pkl_fault_get_block(bool disk, void* data, size_t cap, size_t* needed);
 uint64_t pkl_fault_rng(void);
