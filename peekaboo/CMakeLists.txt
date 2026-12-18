@@ -162,6 +162,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/fault.cpp"
     "${WINUAE_ROOT}/od-peekaboo/paula.cpp"
     "${WINUAE_ROOT}/od-peekaboo/bartman.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/blocks.cpp"
     "${WINUAE_ROOT}/od-peekaboo/chipcheck.cpp"
     "${WINUAE_ROOT}/od-peekaboo/dma.cpp"
     "${WINUAE_ROOT}/od-peekaboo/hostio.cpp"

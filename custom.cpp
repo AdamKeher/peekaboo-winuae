@@ -4345,6 +4345,9 @@ static void custom_wput_dma64(int reg, uaecptr pt, uae_u32 value, int c)
 
 static void custom_wput_copper(uaecptr pt, uaecptr addr, uae_u32 value, int noget)
 {
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(copper_blocked)) return;
+#endif
 #ifdef DEBUGGER
 	value = debug_putpeekdma_chipset(0xdff000 + addr, value, MW_MASK_COPPER, 0x08c);
 #endif
@@ -4354,6 +4357,9 @@ static void custom_wput_copper(uaecptr pt, uaecptr addr, uae_u32 value, int noge
 	PEEKABOO_HOOK(reg_write, reg, value, pt, 2);
 #endif
 	int c = get_reg_chip(reg);
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(copper_reg_chip, reg, &c);
+#endif
 	if (c & 1) {
 		custom_wput_1(addr, value, 1 | 0x8000);
 	}

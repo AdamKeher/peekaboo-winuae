@@ -477,6 +477,7 @@ static void blit_chipmem_agnus_wput(uaecptr addr, uae_u32 w, uae_u32 typemask)
 		debug_putpeekdma_chipram(addr, w, typemask, 0x000);
 #endif
 #ifdef PEEKABOO_CORE
+		if (PEEKABOO_HOOK(blit_write_dropped, w)) return;
 		PEEKABOO_HOOK(blit_write, addr, w);
 #endif
 		chipmem_wput_indirect(addr, w);

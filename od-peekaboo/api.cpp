@@ -766,6 +766,10 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.knob_mask |= (uint64_t(1) << PKC_KNOB_BITPLANE_MASK) | (uint64_t(1) << PKC_KNOB_SPRITE_MASK) |
                      (uint64_t(1) << PKC_KNOB_AUDIO_CHANNEL_MASK) |
                      (uint64_t(1) << PKC_KNOB_BPLCON1_SCROLL);
+    // Part D3 and D4 (blocks.cpp): the write blocks and the blitter's kill switch.
+    out.knob_mask |= (uint64_t(1) << PKC_KNOB_COPPER_BLOCK) |
+                     (uint64_t(1) << PKC_KNOB_BPLPTR_BLOCK) |
+                     (uint64_t(1) << PKC_KNOB_BLITTER_WRITES);
     out.flags |= PKC_CAP_HOST_PORTS;
     out.snapshot_mask |= bit(PKC_SNAP_HOSTIO);
     out.stream_mask |= bit(PKC_STREAM_SERIAL_OUT);
@@ -2696,6 +2700,12 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
             g_bplcon1_dirty.store(true);
         }
         return PKC_OK;
+    case PKC_KNOB_BLITTER_WRITES:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        peekaboo_blitter_writes_off = value == 0;
+        return PKC_OK;
     case PKC_KNOB_STATE_CAPTURE:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_set: no such index");
@@ -2778,10 +2788,13 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
     case PKC_KNOB_SPRITE_MASK:
     case PKC_KNOB_AUDIO_CHANNEL_MASK:
     case PKC_KNOB_BPLCON1_SCROLL:
+    case PKC_KNOB_BLITTER_WRITES:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_get: no such index");
         }
-        if (kind == PKC_KNOB_BPLCON1_SCROLL) {
+        if (kind == PKC_KNOB_BLITTER_WRITES) {
+            *value = peekaboo_blitter_writes_off ? 0 : 1;
+        } else if (kind == PKC_KNOB_BPLCON1_SCROLL) {
             *value = g_bplcon1_scroll ? 1 : 0;
         } else if (kind == PKC_KNOB_BITPLANE_MASK) {
             *value = debug_bpl_mask & 0xFF;
@@ -2846,8 +2859,21 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
 PkcStatus api_knob_set_block(PkcCore*, uint32_t kind, uint32_t index, const void* data, size_t len)
 {
     if (kind != PKC_KNOB_PROTECT && kind != PKC_KNOB_FAULT_BUS && kind != PKC_KNOB_FAULT_DISK &&
-        kind != PKC_KNOB_REV_WLOG && kind != PKC_KNOB_WATCH_EXT) {
+        kind != PKC_KNOB_REV_WLOG && kind != PKC_KNOB_WATCH_EXT && kind != PKC_KNOB_COPPER_BLOCK &&
+        kind != PKC_KNOB_BPLPTR_BLOCK) {
         return unsupported("knob_set_block (this kind)");
+    }
+    if (kind == PKC_KNOB_COPPER_BLOCK || kind == PKC_KNOB_BPLPTR_BLOCK) {
+        // Any time, machine or not, as the masks (blocks.cpp).
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set_block: no such index");
+        }
+        if (!data || len < sizeof(PkcLineRange)) {
+            return fail(PKC_E_ARGUMENT, "knob_set_block: a PkcLineRange");
+        }
+        PkcLineRange range{};
+        memcpy(&range, data, sizeof(range));
+        return pkl_blocks_set(kind, range);
     }
     if (kind == PKC_KNOB_WATCH_EXT) {
         // index = the watch slot; a PkcWatchExt (flags 0 clears it).
@@ -2897,11 +2923,23 @@ PkcStatus api_knob_get_block(PkcCore*, uint32_t kind, uint32_t index, void* data
     if (!needed || (!data && cap)) {
         return fail(PKC_E_ARGUMENT, "knob_get_block: no needed or data");
     }
-    if (kind != PKC_KNOB_FAULT_BUS && kind != PKC_KNOB_FAULT_DISK) {
+    if (kind != PKC_KNOB_FAULT_BUS && kind != PKC_KNOB_FAULT_DISK && kind != PKC_KNOB_COPPER_BLOCK &&
+        kind != PKC_KNOB_BPLPTR_BLOCK) {
         return unsupported("knob_get_block (this kind)");
     }
     if (index != 0) {
         return fail(PKC_E_ARGUMENT, "knob_get_block: no such index");
+    }
+    if (kind == PKC_KNOB_COPPER_BLOCK || kind == PKC_KNOB_BPLPTR_BLOCK) {
+        *needed = sizeof(PkcLineRange);
+        if (cap < sizeof(PkcLineRange)) {
+            return fail(PKC_E_BUFFER, "knob_get_block: a PkcLineRange");
+        }
+        PkcLineRange range{};
+        range.size = sizeof(range);
+        pkl_blocks_get(kind, &range);
+        memcpy(data, &range, sizeof(range));
+        return PKC_OK;
     }
     return pkl_fault_get_block(kind == PKC_KNOB_FAULT_DISK, data, cap, needed);
 }

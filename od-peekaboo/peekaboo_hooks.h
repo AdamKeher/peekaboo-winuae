@@ -73,6 +73,35 @@ static inline void peekaboo_hook_blit_write(unsigned int addr, unsigned int w)
         peekaboo_blit_word(addr, w);
     }
 }
+/* The write blocks and the blitter's kill switch (od-peekaboo/blocks.cpp, PuAE's 1040 and 1050).
+ * custom.cpp, custom_wput_copper(): copper_blocked at the top drops a copper write on a blocked
+ * line before anything sees it (PKC_KNOB_COPPER_BLOCK); copper_reg_chip after get_reg_chip()
+ * clears the write's chips for a blocked BPL1PT-BPL6PT (PKC_KNOB_BPLPTR_BLOCK), after the DMA
+ * record and the register-write stream have seen it. blitter.cpp, blit_chipmem_agnus_wput():
+ * blit_write_dropped drops a word the blitter writes while PKC_KNOB_BLITTER_WRITES is off, and
+ * keeps the bus latch. Inline and flag-tested. */
+extern int peekaboo_copper_block_on, peekaboo_bplptr_block_on, peekaboo_blitter_writes_off;
+bool peekaboo_copper_line_blocked(void);
+void peekaboo_copper_bplptr_block(int reg, int* chips);
+void peekaboo_blit_write_dropped(unsigned int w);
+static inline bool peekaboo_hook_copper_blocked(void)
+{
+    return peekaboo_copper_block_on && peekaboo_copper_line_blocked();
+}
+static inline void peekaboo_hook_copper_reg_chip(int reg, int* chips)
+{
+    if (peekaboo_bplptr_block_on) {
+        peekaboo_copper_bplptr_block(reg, chips);
+    }
+}
+static inline bool peekaboo_hook_blit_write_dropped(unsigned int w)
+{
+    if (!peekaboo_blitter_writes_off) {
+        return false;
+    }
+    peekaboo_blit_write_dropped(w);
+    return true;
+}
 /* custom.cpp, process_copper(): copper_insn as an instruction's second word is in (a MOVE has
  * written), ip past it; generate_copper() returns at once while copper_held: a copper step has
  * stopped the copper until the next run (od-peekaboo/events.cpp, PKC_STREAM_COPPER and

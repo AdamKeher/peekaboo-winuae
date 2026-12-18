@@ -95,6 +95,9 @@ void pkl_idle_record(bool start);
 
 /* bartman.cpp: Bartman's uaelib gateway (PuAE's 0350-0370). */
 void pkl_bartman_clear(void);
+/* The write blocks (blocks.cpp): COPPER_BLOCK and BPLPTR_BLOCK's PkcLineRange. */
+PkcStatus pkl_blocks_set(uint32_t kind, const PkcLineRange& range);
+void pkl_blocks_get(uint32_t kind, PkcLineRange* range);
 /* Bartman's drawing (PKC_STREAM_DEBUG_DRAW, PuAE's 1520). */
 PkcStatus pkl_debug_draw_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
 void pkl_debug_draw_clear(void);
