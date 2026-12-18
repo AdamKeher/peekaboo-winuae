@@ -451,10 +451,10 @@ bool ext_match(const WatchExt& x, uaecptr addr, int size, uint32_t val, uint32_t
     return true;
 }
 
-// Re-reads the tables. An API-made condition whose node or slot the console has removed or
+// Re-reads the tables (not sync: <unistd.h> has one). An API-made condition whose node or slot the console has removed or
 // replaced goes (with a register node it chained, if that is still the one it wrote); a node or
 // slot the console made gets an id, the one it had while it stays as it is.
-void sync(void)
+void sync_tables(void)
 {
     std::vector<Debug> kept, foreign;
     for (Debug& d : g_debug) {
@@ -596,7 +596,7 @@ PkcStatus add_pc(PkcStopCond c, uint32_t* id)
         c.cond_slot = PKC_SLOT_ANY;
         memset(c.cond_operand, 0, sizeof(c.cond_operand));
     }
-    sync();
+    sync_tables();
     std::vector<bool> used(BREAKPOINT_TOTAL, false);
     for (int i = 0; i < BREAKPOINT_TOTAL; i++) {
         used[i] = bpnodes[i].enabled != 0;
@@ -685,7 +685,7 @@ PkcStatus add_memory(PkcStopCond c, uint32_t* id)
     if (c.width != 0 && c.width != 1 && c.width != 2 && c.width != 4) {
         return pkl_fail(PKC_E_ARGUMENT, "stop_add: a width is 1, 2 or 4");
     }
-    sync();
+    sync_tables();
     std::vector<bool> used(MEMWATCH_TOTAL, false);
     for (int i = 0; i < MEMWATCH_TOTAL; i++) {
         used[i] = mwnodes[i].size > 0;
@@ -982,7 +982,7 @@ PkcStatus pkl_protect_set(const void* data, size_t len)
     if (n) {
         memcpy(table.data(), data, len);
     }
-    sync();
+    sync_tables();
     int free_slots = 0;
     for (int i = 0; i < MEMWATCH_TOTAL; i++) {
         free_slots += (mwnodes[i].size <= 0 || g_protect_slot[i]) ? 1 : 0;
@@ -1051,7 +1051,7 @@ uint32_t pkl_protect_count(void)
 PkcStatus pkl_fault_bus_nodes(const uint32_t* starts, const uint32_t* ends, const uint32_t* kinds,
                               int count)
 {
-    sync();
+    sync_tables();
     int free_slots = 0;
     for (int i = 0; i < MEMWATCH_TOTAL; i++) {
         free_slots += (mwnodes[i].size <= 0 || g_fault_rule1[i]) ? 1 : 0;
@@ -1438,7 +1438,7 @@ PkcStatus pkl_stop_remove(uint32_t id, bool machine)
         }
     }
     if (machine) {
-        sync();
+        sync_tables();
     }
     const auto it = std::find_if(g_debug.begin(), g_debug.end(),
                                  [id](const Debug& d) { return d.id == id; });
@@ -1467,7 +1467,7 @@ PkcStatus pkl_stop_remove(uint32_t id, bool machine)
 PkcStatus pkl_stop_list(uint32_t* ids, PkcStopCond* conds, size_t cap, size_t* count, bool machine)
 {
     if (machine) {
-        sync();
+        sync_tables();
     }
     std::vector<std::pair<uint32_t, PkcStopCond>> all;
     for (Own* own :
@@ -1774,7 +1774,7 @@ PkcStatus pkl_watch_ext_set(uint32_t slot, const PkcWatchExt& in)
                              PKC_WATCH_ADDR_MASK)) {
         return pkl_fail(PKC_E_UNSUPPORTED, "knob_set_block: an unknown PKC_WATCH_ flag");
     }
-    sync();
+    sync_tables();
     // The watch a stop_add made in that slot: its node calls the hook (MW_REMOTE_LOG), and its
     // flags say whether it stops. A console-made watch has no remote flag, so nothing here
     // could judge it.

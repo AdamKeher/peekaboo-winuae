@@ -1363,9 +1363,11 @@ void peekaboo_hostio_apply_midi(int out_device, int in_device)
 {
    st.midi_out_device = out_device;
    st.midi_in_device = in_device;
+#ifdef _WIN32 /* the serial half and its MIDI are Windows-only; elsewhere od-unix/serial.cpp */
    midi_close();
    if (st.serial_baud == 31400 && midi_wanted())
       midi_open();
+#endif
 }
 
 /* Copies up to `size` bytes of the status struct; returns the struct's full size. */
