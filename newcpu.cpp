@@ -6278,6 +6278,9 @@ static void m68k_run_2ce (void)
 				static int prevopcode;
 #endif
 				r->instruction_pc = m68k_getpc ();
+#ifdef PEEKABOO_CORE
+				PEEKABOO_HOOK(cpu_insn, r->instruction_pc, r->stopped);
+#endif
 
 #if 0
 				if (regs.irc == 0xfffb) {
