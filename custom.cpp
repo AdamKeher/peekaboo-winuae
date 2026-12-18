@@ -213,6 +213,7 @@ static void vsync_nosync(void);
 
 evt_t vsync_cycles;
 static int extra_cycle;
+static int extra_cycle_ce020;
 
 static int rpt_did_reset;
 struct ev eventtab[ev_max];
@@ -6870,6 +6871,7 @@ void custom_reset(bool hardreset, bool keyboardreset)
 		rga_slot_out_offset = 2;
 		cia_hsync = 0;
 		extra_cycle = 0;
+		extra_cycle_ce020 = 0;
 		currprefs.chipset_mask = changed_prefs.chipset_mask;
 		vdiwstate = diw_states::DIW_waiting_start;
 		blitter_reset();
@@ -8885,23 +8887,28 @@ uae_u8 *save_cycles(size_t *len, uae_u8 *dstptr)
 		dstbak = dst = dstptr;
 	else
 		dstbak = dst = xmalloc(uae_u8, 128);
-	save_u32(1);
+	save_u32(2);
 	save_u32(CYCLE_UNIT);
 	save_u64(get_cycles());
 	save_u32(extra_cycle);
+	save_u32(extra_cycle_ce020);
 	*len = dst - dstbak;
 	return dstbak;
 }
 
 uae_u8 *restore_cycles(uae_u8 *src)
 {
-	if (restore_u32() != 1)
+	uae_u32 v = restore_u32();
+	if (v != 1 && v != 2)
 		return src;
 	restore_u32();
 	start_cycles = restore_u64();
 	extra_cycle = restore_u32();
 	if (extra_cycle >= 2 * CYCLE_UNIT)
 		extra_cycle = 0;
+	extra_cycle_ce020 = v >= 2 ? restore_u32() : 0;
+	if (extra_cycle_ce020 >= CYCLE_UNIT)
+		extra_cycle_ce020 = 0;
 	set_cycles(start_cycles);
 	clear_events();
 	return src;
@@ -13017,10 +13024,9 @@ void do_cycles_ce020(int cycles)
 #if 0
 	evt_t cc;
 #endif
-	static int extra;
-
-	cycles += extra;
-	extra = 0;
+	cycles += extra_cycle_ce020;
+	extra_cycle_ce020 = cycles & (CYCLE_UNIT - 1);
+	cycles -= extra_cycle_ce020;
 	if (!cycles) {
 		return;
 	}
@@ -13031,7 +13037,6 @@ void do_cycles_ce020(int cycles)
 		do_cck(true);
 		cycles -= CYCLE_UNIT;
 	}
-	extra += cycles;
 #if 0
 	if (cycles > 0) {
 		cc = get_cycles();
