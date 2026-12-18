@@ -796,6 +796,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_CHIPCHECK);  // the chipset checks (chipcheck.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_AUDIO_FILTER);
     out.snapshot_mask |= bit(PKC_SNAP_RTG); // the RTG board and its mode (rtg.cpp, F53)
+    out.snapshot_mask |= bit(PKC_SNAP_FILESYSTEM_UNITS); // the units the guest took (media.cpp)
     // Bartman's uaelib gateway (bartman.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DEBUG_GATE) | bit(PKC_SNAP_DEBUG_RESOURCES);
     out.action_mask |= bit(PKC_ACTION_CLEAR_DEBUG_RESOURCES);
@@ -2130,6 +2131,11 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
             return fail(PKC_E_STATE, "get_snapshot: no machine");
         }
         return pkl_audio_filter(rec, cap, needed);
+    case PKC_SNAP_FILESYSTEM_UNITS: // the units whose filesystem is up (media.cpp)
+        if (!machine_built()) {
+            return fail(PKC_E_STATE, "get_snapshot: no machine");
+        }
+        return pkl_filesystem_units(rec, cap, needed);
     case PKC_SNAP_RTG: // the RTG board and the mode on its screen (rtg.cpp, F53)
         if (!machine_built()) {
             return fail(PKC_E_STATE, "get_snapshot: no machine");

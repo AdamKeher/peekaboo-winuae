@@ -128,6 +128,8 @@ PkcStatus pkl_rtg_state(void* rec, size_t cap, size_t* needed);
 /* disklog.cpp: the disk stop (PKC_COND_DISK, PuAE's 0690). access < 0 disarms; hi 0 = any. */
 void pkl_disk_break_arm(int access, int cyl, int side, int sector, uint32_t lo, uint32_t hi);
 bool pkl_disk_break_take(uint8_t* out, size_t cap); /* read and clear the hit's record */
+/* media.cpp: PKC_SNAP_FILESYSTEM_UNITS, the units the guest has taken (PuAE's 32 at most). */
+PkcStatus pkl_filesystem_units(void* rec, size_t cap, size_t* needed);
 PkcStatus pkl_fault_disk_set(const void* data, size_t len);
 PkcStatus pkl_fault_get_block(bool disk, void* data, size_t cap, size_t* needed);
 uint64_t pkl_fault_rng(void);

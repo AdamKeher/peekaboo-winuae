@@ -561,6 +561,30 @@ void pkl_media_want_protection(int n, int wanted)
     }
 }
 
+// filesys.cpp's Peekaboo block.
+int peekaboo_filesys_active_units(int* out, int max);
+
+// PKC_SNAP_FILESYSTEM_UNITS: the units the guest has taken, as int32_t, PuAE's 32 at most (the
+// host's buffer); none is a size of 0. The host's mount service confirms its mounts by them.
+PkcStatus pkl_filesystem_units(void* rec, size_t cap, size_t* needed)
+{
+    int units[32] = {};
+    int count = peekaboo_filesys_active_units(units, 32);
+    count = count < 0 ? 0 : count > 32 ? 32 : count;
+    const size_t size = size_t(count) * sizeof(int32_t);
+    if (needed) {
+        *needed = size;
+    }
+    if (cap < size || (size && !rec)) {
+        return pkl_fail(PKC_E_BUFFER, "get_snapshot: buffer too small");
+    }
+    int32_t* out = static_cast<int32_t*>(rec);
+    for (int i = 0; i < count; i++) {
+        out[i] = int32_t(units[i]);
+    }
+    return PKC_OK;
+}
+
 void pkl_media_hold_protection(void)
 {
     for (int n = 0; n < 4; n++) {

@@ -10723,3 +10723,19 @@ end:
 
 	return ret;
 }
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo (od-peekaboo/media.cpp, the finishing run's part C2): the units whose filesystem the
+   guest has taken, PuAE's adm_get_active_filesystem_units: opened, given its parameter packet by
+   the boot ROM's filesys_dev_storeinfo, and with a root. Read while the machine is parked. */
+int peekaboo_filesys_active_units(int *out, int max)
+{
+	int n = 0;
+	for (int i = 0; i < MAX_FILESYSTEM_UNITS && n < max; i++) {
+		UnitInfo *ui = &mountinfo.ui[i];
+		if (ui->open > 0 && ui->parmpacket && ui->rootdir)
+			out[n++] = i;
+	}
+	return n;
+}
+#endif
