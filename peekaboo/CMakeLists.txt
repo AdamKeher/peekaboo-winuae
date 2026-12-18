@@ -42,8 +42,23 @@ set(PEEKABOO_UPSTREAM_OFF
     # Phase 1 turns these back on, one at a time, each with its Windows side.
     WITH_UAENET_PCAP WITH_MIDI WITH_MIDIEMU WITH_LIBMPEG2
     WITH_NATIVE_HARDDRIVES WITH_NATIVE_CD WITH_NATIVE_SCSI WITH_UAESERIAL WITH_UAENATIVE
-    WITH_FLOPPYBRIDGE WITH_CHD WITH_PRINTER_EMULATION WITH_PROWIZARD
+    WITH_FLOPPYBRIDGE WITH_PRINTER_EMULATION WITH_PROWIZARD
 )
+# On (the finishing run's part E1): WITH_CHD, MAME's CHD for CD images and hard files, where
+# libFLAC is found: upstream's CHD codecs need it, through pkg-config (on Windows vcpkg's libflac
+# and pkgconf, with PKG_CONFIG_EXECUTABLE naming that pkgconf.exe). Without it the core is built
+# without CHD and the configure step says so.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(PEEKABOO_FLAC QUIET flac)
+endif()
+if(NOT PEEKABOO_FLAC_FOUND)
+    message(STATUS "peekaboo_core: no libFLAC through pkg-config; CHD images are off")
+    list(APPEND PEEKABOO_UPSTREAM_OFF WITH_CHD)
+endif()
+# WITH_LIBMPEG2 stays off here, where it means upstream's pkg-config probe: the CD32 FMV module's
+# MPEG decode is on, from the libmpeg2 0.5.1 in od-peekaboo/deps (PuAE's copy, plain C with
+# every acceleration off), built below.
 # On (phase 2 part E, Q8 #6): WITH_CAPS, IPF images through SPS's CAPSImg library, which
 # od-win32/caps/caps_win32.cpp loads when the first one goes in. Without the library
 # media_insert refuses an IPF and names it (od-peekaboo/media.cpp).
@@ -244,11 +259,37 @@ if(WIN32)
     target_link_libraries(peekaboo_core PRIVATE ws2_32 winmm shell32 iphlpapi gdi32)
 endif()
 
-# Libraries upstream links its executable with, for the features left on.
+# Libraries upstream links its executable with, for the features left on, and where they are.
 get_directory_property(upstream_libraries DIRECTORY "${WINUAE_ROOT}"
     DEFINITION WINUAE_UNIX_EXTRA_LIBRARIES)
+get_directory_property(upstream_library_dirs DIRECTORY "${WINUAE_ROOT}"
+    DEFINITION WINUAE_UNIX_EXTRA_LIBRARY_DIRS)
 find_package(Threads REQUIRED)
+target_link_directories(peekaboo_core PRIVATE ${upstream_library_dirs})
 target_link_libraries(peekaboo_core PRIVATE ZLIB::ZLIB Threads::Threads ${upstream_libraries})
+
+# The CD32 FMV module's MPEG decode (cd32_fmv.cpp under WITH_LIBMPEG2): libmpeg2 and its RGB
+# convert, as upstream defines it when its probe finds the library.
+set(peekaboo_libmpeg2 "${WINUAE_ROOT}/od-peekaboo/deps/libmpeg2")
+add_library(peekaboo_libmpeg2 STATIC
+    "${peekaboo_libmpeg2}/src/alloc.c"
+    "${peekaboo_libmpeg2}/src/cpu_accel.c"
+    "${peekaboo_libmpeg2}/src/cpu_state.c"
+    "${peekaboo_libmpeg2}/src/decode.c"
+    "${peekaboo_libmpeg2}/src/header.c"
+    "${peekaboo_libmpeg2}/src/idct.c"
+    "${peekaboo_libmpeg2}/src/motion_comp.c"
+    "${peekaboo_libmpeg2}/src/slice.c"
+    "${peekaboo_libmpeg2}/src/convert/rgb.c"
+)
+target_include_directories(peekaboo_libmpeg2
+    PRIVATE "${peekaboo_libmpeg2}/src"
+    PUBLIC "${peekaboo_libmpeg2}/include")
+set_target_properties(peekaboo_libmpeg2 PROPERTIES
+    POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_compile_definitions(winuae_unix_core_defs INTERFACE WITH_LIBMPEG2=1)
+target_include_directories(winuae_core PRIVATE "${peekaboo_libmpeg2}/include")
+target_link_libraries(peekaboo_core PRIVATE peekaboo_libmpeg2)
 if(WIN32)
     # One DLL with no MinGW runtime DLLs beside it. Only PKC_EXPORT (dllexport) is exported.
     target_link_options(peekaboo_core PRIVATE -static -static-libgcc -static-libstdc++)
