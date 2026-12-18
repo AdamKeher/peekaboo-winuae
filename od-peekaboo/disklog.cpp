@@ -54,6 +54,7 @@ uint32_t g_dma_generation = 0;
 uint32_t g_dma_seq = 0;
 PkcDiskDmaRecord g_pending{};
 bool g_pending_valid = false;
+bool g_late = false; // a read just ended: its last word may still be stored (F58)
 uint8_t g_arena[kArenaBytes];
 uint32_t g_arena_pos = 0;
 uint32_t g_trigger_pc = 0;
@@ -208,6 +209,7 @@ void peekaboo_hook_disk_dma_start(int dr)
                            &dsksync, &turbo);
     PkcDiskDmaRecord& e = g_pending;
     memset(&e, 0, sizeof(e));
+    g_late = false;
     e.seq = g_dma_seq++;
     e.start_cycle = cck_now();
     e.pc = g_trigger_pc;
@@ -237,13 +239,6 @@ void peekaboo_hook_disk_dma_end(unsigned int dskpt, int aborted)
     }
     g_pending_valid = false;
     PkcDiskDmaRecord& e = g_pending;
-    // A read the DMA slots carry ends inside its last word's slot (DSKDATR), before DSKPT moves
-    // past that word and before it is stored (peekaboo_hook_disk_dma_word puts it in the payload):
-    // the record is the whole transfer, as PuAE's (core-api.md F58).
-    if (!aborted && e.direction == 2 && e.words &&
-        dskpt + 2 == e.dskpt_start + uint32_t(e.words) * 2u) {
-        dskpt += 2;
-    }
     e.end_cycle = cck_now();
     e.dskpt_end = dskpt;
     e.aborted = uint8_t(aborted ? 1 : 0);
@@ -270,10 +265,53 @@ void peekaboo_hook_disk_dma_end(unsigned int dskpt, int aborted)
     }
     g_dma[g_dma_count % kDmaRing] = e;
     g_dma_count++;
+    // A read the DMA slots carry can end inside its last word's slot (DSKDATR), before the slot
+    // stores that word and before DSKPT moves past it: peekaboo_hook_disk_dma_word then adds it.
+    // A read Paula ends a word early ("Paula bug" in disk.cpp's doreaddma) stores no more, and
+    // its record stays as it is (core-api.md F58).
+    g_late = !aborted && e.direction == 2;
 }
+
+namespace {
+
+// The word a slot stored at a just-ended read's end: the record and its payload take it.
+void take_late_word(PkcDiskDmaRecord& r, unsigned int w)
+{
+    r.dskpt_end += 2;
+    const uint32_t len = r.payload_length;
+    uint32_t off = len ? r.payload_offset : g_arena_pos;
+    if (!len && off + 2 > kArenaBytes) {
+        off = 0;
+    }
+    if (len + 2 <= kPayloadMax && off + len + 2 <= kArenaBytes &&
+        (!len || g_arena_pos == off + len)) {
+        g_arena[off + len] = uint8_t(w >> 8);
+        g_arena[off + len + 1] = uint8_t(w & 0xFF);
+        r.payload_offset = off;
+        r.payload_length = len + 2;
+        g_arena_pos = off + len + 2;
+    }
+    g_pending = r;
+    if (g_bp_hit && g_bp_event.seq == r.seq) {
+        g_bp_event = r; // the stop is taken at the next instruction, after this slot
+    } else if (!g_bp_hit && g_bp.sector >= 0 && bp_match_arm(r) &&
+               payload_has_sector(g_arena + r.payload_offset, r.payload_length, g_bp.sector)) {
+        bp_hit(r);
+    }
+}
+
+} // namespace
 
 void peekaboo_hook_disk_dma_word(unsigned int addr, unsigned int w)
 {
+    if (g_late && !g_pending_valid && g_dma_count) {
+        g_late = false;
+        PkcDiskDmaRecord& r = g_dma[(g_dma_count - 1) % kDmaRing];
+        if (addr == r.dskpt_end) {
+            take_late_word(r, w);
+            return;
+        }
+    }
     // A word stored after its transfer was committed (PuAE's 1800): the payload gets it too.
     const PkcDiskDmaRecord& e = g_pending;
     if (g_pending_valid || !e.payload_length || addr < e.dskpt_start ||
