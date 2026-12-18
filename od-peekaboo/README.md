@@ -114,8 +114,20 @@ Three hook shapes are allowed in an upstream file, each on one line inside `#ifd
 a call (`PEEKABOO_HOOK(name);`), a scope (`PEEKABOO_HOOK_SCOPE(name);`), and, since the night run
 of 16-17 Dec (Q4), a return on a flag the layer keeps: `if (PEEKABOO_HOOK(name)) return <value>;`.
 Anything more is an accessor block at the end of the file. The returning hooks are
-`lean_save` (`od-peekaboo/state.cpp`, F25) and `restart` (`od-peekaboo/support.cpp`, phase 3 B1). A call may pass arguments:
-`PEEKABOO_HOOK(pot_pullup, joy, i, &charge);` (`od-peekaboo/api.cpp`, night run part E).
+`lean_save` (`od-peekaboo/state.cpp`, F25) and `restart` (`od-peekaboo/support.cpp`, phase 3
+B1). A call may pass arguments: `PEEKABOO_HOOK(pot_pullup, joy, i, &charge);`
+(`od-peekaboo/api.cpp`, night run part E).
+
+## Fixes to upstream
+
+Bugs in WinUAE 6.1's own code, fixed in place: plain code, no `#ifdef`, one commit each
+titled `upstream fix: <what>` (phase 3, Q4 of 18 Dec), and each drafted as a report for
+upstream in Peekaboo's `private/docs/winuae-upstream-reports.md` (not sent). A workaround a
+fix replaces went out in the same commit.
+
+| Files | Fix |
+| --- | --- |
+| `filesys.cpp`, `include/commpipe.h` | a filesystem unit's close frees its pipes and its reset semaphore: `close_filesys_unit()` calls `destroy_comm_pipe()` on both pipes before freeing them and destroys `reset_sync_sem`; `destroy_comm_pipe()` frees the pipe's buffer. Every reset with a directory unit leaked both pipes' semaphores and buffers and the semaphore (15 handles a reset here). Phase 3 B7, PuAE's 0940; 9 lines |
 
 ## Behaviour the core imposes on the configuration
 
