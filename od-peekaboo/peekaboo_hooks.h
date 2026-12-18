@@ -32,6 +32,12 @@ void peekaboo_hook_state_restored(void);
  * machine per image, so it is always the configuration's ROM) and the CONF and LOG chunks after
  * the END marker (savestate.cpp, save_state_internal). */
 bool peekaboo_hook_lean_save(void);
+/* The second returning hook, at the top of uae_restart() (main.cpp): WinUAE restarts into its
+ * GUI when a Kickstart needs another CPU (memory.cpp's memory_reset, newcpu.cpp's MOVEC in ROM).
+ * The core has no GUI, so real_main() met the same ROM again and looped forever, and run()
+ * never returned (phase 3 B1, PuAE's 1260). od-peekaboo/support.cpp refuses every restart and
+ * says why; the machine carries on with the ROM, which fails as it would on the real CPU. */
+bool peekaboo_hook_restart(void);
 /* A pot line in input mode with nothing charging it (inputdevice.cpp, cap_check): PuAE pulls
  * every port's pin 9 (line 1) up (its `#ifdef __LIBRETRO__` there), so a second button that
  * isn't held reads as released; WinUAE only for a port its own mappings call a gamepad. */

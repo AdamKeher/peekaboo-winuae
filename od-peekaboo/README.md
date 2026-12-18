@@ -96,6 +96,7 @@ feature that defines them switched off (`avioutput_requested`, `log_a2065`).
 | `filesys.cpp` | an accessor block at the end, inside `#ifdef PEEKABOO_CORE` (`od-peekaboo/media.cpp`, the finishing run's part C2): `peekaboo_filesys_active_units(out, max)`, PuAE's `adm_get_active_filesystem_units`, the units the guest has taken (opened, given their parameter packet, with a root; `mountinfo` is static) |
 | `memory.cpp` | `if (PEEKABOO_HOOK(lean_save)) return NULL;` at the top of `save_rom()`, inside `#ifdef PEEKABOO_CORE` (F25: no ROM chunk in a save to memory) |
 | `zfile.cpp` | `PEEKABOO_HOOK_SCOPE(zfile_list)` at the top of `zfile_create()` and `zfile_fclose()`, inside `#ifdef PEEKABOO_CORE`: a recursive lock (`od-peekaboo/services.cpp`) on zfile's list of open files, which upstream changes unlocked; the services open archives on the host's threads while the emulator thread opens its own (savestates, disk images) |
+| `main.cpp` | `if (PEEKABOO_HOOK(restart)) return;` at the top of `uae_restart()`, inside `#ifdef PEEKABOO_CORE` (phase 3 part B1, PuAE's 1260): WinUAE restarts into its GUI when a Kickstart needs another CPU (`memory_reset()`, a MOVEC in ROM on a 68000), and the core has none: `real_main()` met the same ROM again and restarted forever, so the first `run()` never returned. `od-peekaboo/support.cpp` refuses every restart, logs the mismatch in PuAE's words at ERROR, and the machine carries on with the ROM, which fails as on the real CPU |
 | `od-unix/sysconfig.h` | Win64 (LLP64) sizes; the Windows type and call names od-unix defines for itself are left to the real Windows headers under `_WIN32`; `_istalnum` |
 | `od-generic/fsdb_posix.cpp` | `raw_time()`: no `tm_gmtoff` or `st_mtim` under `_WIN32` |
 | `od-unix/filesys_host.cpp` | `unix_local_offset()` and `my_stat()`: the same |
@@ -112,8 +113,8 @@ targets, so a hook is one line in an upstream file and needs no `#include`.
 Three hook shapes are allowed in an upstream file, each on one line inside `#ifdef PEEKABOO_CORE`:
 a call (`PEEKABOO_HOOK(name);`), a scope (`PEEKABOO_HOOK_SCOPE(name);`), and, since the night run
 of 16-17 Dec (Q4), a return on a flag the layer keeps: `if (PEEKABOO_HOOK(name)) return <value>;`.
-Anything more is an accessor block at the end of the file. The one returning hook is
-`lean_save` (`od-peekaboo/state.cpp`, F25). A call may pass arguments:
+Anything more is an accessor block at the end of the file. The returning hooks are
+`lean_save` (`od-peekaboo/state.cpp`, F25) and `restart` (`od-peekaboo/support.cpp`, phase 3 B1). A call may pass arguments:
 `PEEKABOO_HOOK(pot_pullup, joy, i, &charge);` (`od-peekaboo/api.cpp`, night run part E).
 
 ## Behaviour the core imposes on the configuration

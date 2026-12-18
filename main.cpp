@@ -859,6 +859,9 @@ void uae_quit (void)
 /* 0 = normal, 1 = nogui, -1 = disable nogui, -2 = autorestart */
 void uae_restart(struct uae_prefs *p, int opengui, const TCHAR *cfgfile)
 {
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(restart)) return;
+#endif
 	uae_quit ();
 	restart_program = opengui == -2 ? 4 : (opengui > 0 ? 1 : (opengui == 0 ? 2 : 3));
 	restart_config[0] = 0;
