@@ -51,6 +51,17 @@ unsigned int peekaboo_hook_uaelib_barto(struct TrapContext *ctx, unsigned int co
  * back (od-peekaboo/chipset.cpp, PuAE's 1190). */
 struct uae_prefs;
 void peekaboo_hook_chipset_prefs(struct uae_prefs *p);
+/* akiko.cpp: the CD32 drive's commands, PKC_STREAM_CD (od-peekaboo/cdtrace.cpp, PuAE's 1690, the
+ * finishing run's part D2). cd_accepted: a command's last byte came in (flags 1 a checksum error,
+ * 2 an unknown command); cd_reply_queued: a reply of len bytes, the checksum included, waits for
+ * RX DMA; cd_reply_done: the whole reply went out; cd_unit: a sector went to the guest;
+ * cd_toc_entry: the next reply queued is a TOC entry, one a frame. The cd_exec scope is the drive
+ * running a command; it reads the TOC counter as it ends. */
+void peekaboo_hook_cd_accepted(const unsigned char *buf, int len, int flags);
+void peekaboo_hook_cd_reply_queued(const unsigned char *buf, int len);
+void peekaboo_hook_cd_reply_done(void);
+void peekaboo_hook_cd_unit(void);
+void peekaboo_hook_cd_toc_entry(void);
 /* custom.cpp: a custom register written. custom_wput_1 passes copper_access (1: the copper's,
  * which its own hook in custom_wput_copper has, with 2 and the copper's address). */
 void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int pc, int copper);
@@ -295,6 +306,16 @@ struct PeekabooScope_bplcon1_scroll
     PeekabooScope_bplcon1_scroll& operator=(const PeekabooScope_bplcon1_scroll&) = delete;
     unsigned short* reg;
     unsigned short kept;
+};
+/* cd_exec: akiko.cpp's cdrom_run_command_run(), the drive running the command it was given (od-
+ * peekaboo/cdtrace.cpp): its end reads cdrom_toc_counter, set when a play starts with a TOC read. */
+struct PeekabooScope_cd_exec
+{
+    explicit PeekabooScope_cd_exec(const int* toc_counter);
+    ~PeekabooScope_cd_exec();
+    PeekabooScope_cd_exec(const PeekabooScope_cd_exec&) = delete;
+    PeekabooScope_cd_exec& operator=(const PeekabooScope_cd_exec&) = delete;
+    const int* toc;
 };
 /* disk_read: disk.cpp's disk_doupdate_read, the drive a DMA read runs on (fault.cpp). */
 struct PeekabooScope_disk_read

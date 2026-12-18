@@ -794,6 +794,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.stream_mask |= bit(PKC_STREAM_AUDIO);      // Paula's channels (paula.cpp)
     out.stream_mask |= bit(PKC_STREAM_IDLE);       // Bartman's idle marks (events.cpp)
     out.stream_mask |= bit(PKC_STREAM_CHIPCHECK);  // the chipset checks (chipcheck.cpp)
+    out.stream_mask |= bit(PKC_STREAM_CD);         // the CD32 drive's commands (cdtrace.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_AUDIO_FILTER);
     out.snapshot_mask |= bit(PKC_SNAP_RTG); // the RTG board and its mode (rtg.cpp, F53)
     out.snapshot_mask |= bit(PKC_SNAP_FILESYSTEM_UNITS); // the units the guest took (media.cpp)
@@ -2434,6 +2435,7 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
         return PKC_OK; // a LOG watch records as it is added
     case PKC_STREAM_GUEST_DEBUG:
     case PKC_STREAM_BUS:
+    case PKC_STREAM_CD:
         return PKC_OK; // always recorded, as PuAE records them
     case PKC_STREAM_FRAME_TIMING: // the timing mode while enabled; disabled is mode 0
         pkl_ft_set_mode((config->flags & PKC_STREAM_ENABLE) != 0 ? int(config->mode) : 0);
@@ -2495,6 +2497,11 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_chipcheck_read(cursor, records, cap, info);
+    case PKC_STREAM_CD:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_cdtrace_read(cursor, records, cap, info);
     case PKC_STREAM_DEBUG_DRAW:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
@@ -2606,6 +2613,9 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
         return PKC_OK;
     case PKC_STREAM_CHIPCHECK:
         pkl_chipcheck_clear();
+        return PKC_OK;
+    case PKC_STREAM_CD:
+        pkl_cdtrace_clear();
         return PKC_OK;
     case PKC_STREAM_DEBUG_DRAW:
         pkl_debug_draw_clear();

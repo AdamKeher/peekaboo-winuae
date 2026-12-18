@@ -16,6 +16,7 @@
 // clang-format on
 
 #include "layer.h"
+#include "peekaboo_hooks.h"
 
 #include <cctype>
 #include <cstddef>

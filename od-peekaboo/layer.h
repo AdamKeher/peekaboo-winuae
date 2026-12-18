@@ -134,6 +134,9 @@ PkcStatus pkl_filesystem_units(void* rec, size_t cap, size_t* needed);
 void pkl_chipset_reset(void);
 void pkl_chipset_note(const std::string& key, const std::string& value);
 void pkl_chipset_note_line(const std::string& line);
+/* cdtrace.cpp: PKC_STREAM_CD, the CD32 drive's commands (PuAE's 1690, part D2). */
+PkcStatus pkl_cdtrace_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
+void pkl_cdtrace_clear(void);
 PkcStatus pkl_fault_disk_set(const void* data, size_t len);
 PkcStatus pkl_fault_get_block(bool disk, void* data, size_t cap, size_t* needed);
 uint64_t pkl_fault_rng(void);

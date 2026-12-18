@@ -840,6 +840,9 @@ static int cdrom_start_return_data (int len)
 		checksum -= cdrom_result_buffer[i];
 	}
 	cdrom_result_buffer[cdrom_receive_length++] = checksum;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(cd_reply_queued, cdrom_result_buffer, cdrom_receive_length);
+#endif
 #if AKIKO_DEBUG_IO_CMD
 	if (log_cd32 > 0) {
 		write_log(_T("CD32: OUT "));
@@ -895,6 +898,9 @@ static void cdrom_return_data (void)
 		}
 	}
 	if (cdrom_receive_offset == cdrom_receive_length) {
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(cd_reply_done);
+#endif
 		cdrom_receive_length = 0;
 		cdrom_receive_offset = 0;
 		cdrom_intreq &= ~CDINTERRUPT_DRIVERECV;
@@ -957,6 +963,9 @@ static int cdrom_command_status (void)
 #define TOC_REPEAT 3
 static int cdrom_return_toc_entry (void)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(cd_toc_entry);
+#endif
 	cdrom_result_buffer[0] = 6;
 #if AKIKO_DEBUG_IO_CMD
 	if (log_cd32 > 0)
@@ -1152,6 +1161,9 @@ static bool cdrom_add_command_byte(uae_u8 b)
 	if (cmd_len < 0) {
 		cdrom_unknown_command = 1;
 		cdrom_command_active = 1;
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(cd_accepted, cdrom_command_buffer, 1, 2);
+#endif
 		return true;
 	}
 
@@ -1190,6 +1202,9 @@ static bool cdrom_add_command_byte(uae_u8 b)
 #endif
 	cdrom_command_active = 1;
 	cdrom_command_length = cmd_len;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(cd_accepted, cdrom_command_buffer, cmd_len + 1, cdrom_checksum_error ? 1 : 0);
+#endif
 	return true;
 }
 
@@ -1237,6 +1252,9 @@ static void cdrom_run_command (void)
 static void cdrom_run_command_run (void)
 {
 	int len;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK_SCOPE(cd_exec, &cdrom_toc_counter);
+#endif
 
 	cdrom_command_length = 0;
 	cdrom_command_active = 0;
@@ -1335,6 +1353,9 @@ static void cdrom_run_read (void)
 			}
 			cdrom_pbx &= ~(1 << seccnt);
 			set_status (CDINTERRUPT_PBX);
+#ifdef PEEKABOO_CORE
+			PEEKABOO_HOOK(cd_unit);
+#endif
 
 			if ((cdrom_flags & CDFLAG_RAW) || !(cdrom_flags & CDFLAG_CAS))
 				write_log(_T("CD32: Akiko warning: Flags = %08x!\n"), cdrom_flags);
