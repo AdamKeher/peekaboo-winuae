@@ -10069,6 +10069,9 @@ int built_in_chipset_prefs (struct uae_prefs *p)
 	}
 	if (p->cpu_model >= 68040)
 		p->cs_bytecustomwritebug = true;
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(chipset_prefs, p);
+#endif
 	return 1;
 }
 

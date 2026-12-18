@@ -46,6 +46,11 @@ void peekaboo_hook_serial_out(int c);
 struct TrapContext;
 unsigned int peekaboo_hook_uaelib_barto(struct TrapContext *ctx, unsigned int command,
                                         unsigned int arg, unsigned int arg3, unsigned int arg4);
+/* cfgfile.cpp, the end of built_in_chipset_prefs(): the chipset bundle's defaults are set; the
+ * Agnus and Denise models and the Agnus size a configuration named, which the bundle resets, go
+ * back (od-peekaboo/chipset.cpp, PuAE's 1190). */
+struct uae_prefs;
+void peekaboo_hook_chipset_prefs(struct uae_prefs *p);
 /* custom.cpp: a custom register written. custom_wput_1 passes copper_access (1: the copper's,
  * which its own hook in custom_wput_copper has, with 2 and the copper's address). */
 void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int pc, int copper);

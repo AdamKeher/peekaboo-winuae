@@ -867,6 +867,7 @@ PkcStatus translate_config(const char* uae_text, std::string& host_text, std::st
                 fn >= 0 && fn < 4) {
                 g_host_floppy[fn] = line.substr(line.find('=', k) + 1);
             }
+            pkl_chipset_note_line(line.substr(k)); // agnusmodel= and the like (chipset.cpp)
             host_text += line;
             host_text += '\n';
             continue;
@@ -1025,6 +1026,7 @@ PkcStatus api_configure(PkcCore* core, const char* uae_text)
     }
     g_cd = CdLine{};
     pkl_picture_reset();
+    pkl_chipset_reset();
     if (PkcStatus s = translate_config(uae_text, host_text, drive_text); s != PKC_OK) {
         return s;
     }
@@ -1426,6 +1428,7 @@ PkcStatus parse_apply_line(const std::string& raw, int line_no, ApplyLine& out)
         out.kind = ApplyLine::Plain;
         out.key = key;
         out.value = value;
+        pkl_chipset_note(key, value); // agnusmodel= and the like (chipset.cpp)
         return PKC_OK;
     }
     if (key == "peekaboo.serial.port" || key == "peekaboo.parallel.output") {
