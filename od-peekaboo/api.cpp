@@ -3518,9 +3518,15 @@ void peekaboo_hook_state_restored(void)
     pkl_smc_forget(); // another memory: nothing of it has run
     g_frames = g_restore_frames;
     // F24: WinUAE's restore (custom_reset) puts the beam at the end of the last line, hpos 0, and
-    // runs line 0's start again; a frame-start state was taken inside line 0's hsync handler. The
-    // CPU comes out about two colour clocks ahead of the beam. Not corrected here: moving the
-    // beam alone, not the event timers, is upstream logic (core-api.md, F24).
+    // runs line 0's start again; a frame-start state was taken inside line 0's hsync handler. On
+    // a cycle-exact 68000 the CPU then comes out two colour clocks ahead of the beam and one of
+    // the events. Measured (the finishing run's part B4): the beam one colour clock on alone,
+    // then one with the CPU held, and a beam-racing boot block draws the run's 50 frames after a
+    // load (0 of 50 with neither, 36 with the beam alone). The 68020 and later are not measured.
+    if (currprefs.cpu_model <= 68010 && currprefs.cpu_cycle_exact) {
+        peekaboo_custom_beam_on(1);
+        x_do_cycles(CYCLE_UNIT);
+    }
     pkl_sound_set_pending(g_restore_audio.data(), g_restore_audio.size());
     // The capture held is of the timeline left behind; the next is taken once the tracer is back.
     g_capture.clear();

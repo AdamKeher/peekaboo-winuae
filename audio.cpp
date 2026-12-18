@@ -3055,4 +3055,9 @@ void audio_cda_new_buffer(struct cd_audio_state *cas, uae_s16 *buffer, int lengt
 #ifdef PEEKABOO_CORE
 /* od-peekaboo/paula.cpp: bit 0 the LED filter, the rest the filter model (PuAE's 0190). */
 int peekaboo_audio_filter_state(void) { return (led_filter_on ? 1 : 0) | (sound_use_filter << 1); }
+/* od-peekaboo/state.cpp (core-api.md F24): the sampler's phase, next_sample_evtime, which the
+   savestate leaves out and audio_reset() sets afresh, so the samples after a load fell on other
+   cycles than the run's. */
+float peekaboo_audio_sample_phase(void) { return next_sample_evtime; }
+void peekaboo_audio_set_sample_phase(float phase) { next_sample_evtime = phase; }
 #endif

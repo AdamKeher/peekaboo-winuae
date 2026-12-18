@@ -13179,3 +13179,23 @@ void peekaboo_custom_rga_set_bltadd(int slot, int add)
 	r->conflict2 = NULL;
 }
 #endif
+
+#ifdef PEEKABOO_CORE
+/* Peekaboo (od-peekaboo/api.cpp, core-api.md F24): the beam's counters n colour clocks on and
+   nothing else, no DMA slot and no event, as inc_cck() moves them. After a restore, which presets
+   the beam to the last line's hpos 0 and runs line 0's start again, the beam is behind the CPU. */
+void peekaboo_custom_beam_on(int n)
+{
+	for (int i = 0; i < n; i++) {
+		agnus_hpos_prev = agnus_hpos;
+		agnus_hpos++;
+		if (agnus_hpos == maxhpos || agnus_hpos == maxhpos_long)
+			agnus_hpos = 0;
+		hhpos = agnus_hpos;
+		linear_hpos++;
+		currcycle_cck++;
+		rga_denise_cycle = (rga_denise_cycle + 1) & DENISE_RGA_SLOT_MASK;
+		rga_denise_cycle_count_end++;
+	}
+}
+#endif
