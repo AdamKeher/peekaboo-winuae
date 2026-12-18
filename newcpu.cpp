@@ -10542,4 +10542,14 @@ int peekaboo_cpu_opcode_words(uae_u16 opcode)
 {
 	return cpudatatbl[opcode].length;
 }
+
+/* Peekaboo's accessor (od-peekaboo/api.cpp, F24): cycles spent after a restore past the CPU
+   tracer's playback, which would count them against the instruction it replays. */
+void peekaboo_cpu_hold_cycles(int cycles)
+{
+	if (cpu_tracer < 0 && x2_do_cycles)
+		x2_do_cycles(cycles);
+	else
+		x_do_cycles(cycles);
+}
 #endif

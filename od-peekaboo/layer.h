@@ -341,6 +341,7 @@ void pkl_state_restore_extras(void);
 int* peekaboo_cia_hsync(void);
 int peekaboo_custom_rga_bltadd(int slot);
 void peekaboo_custom_beam_on(int n);              /* custom.cpp: F24, after a restore */
+void peekaboo_cpu_hold_cycles(int cycles);        /* newcpu.cpp: F24, past the CPU tracer */
 float peekaboo_audio_sample_phase(void);          /* audio.cpp: F24, the sampler's phase */
 void peekaboo_audio_set_sample_phase(float phase);
 void peekaboo_custom_rga_set_bltadd(int slot, int add);

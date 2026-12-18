@@ -3664,10 +3664,14 @@ void peekaboo_hook_state_restored(void)
     // a cycle-exact 68000 the CPU then comes out two colour clocks ahead of the beam and one of
     // the events. Measured (the finishing run's part B4): the beam one colour clock on alone,
     // then one with the CPU held, and a beam-racing boot block draws the run's 50 frames after a
-    // load (0 of 50 with neither, 36 with the beam alone). The 68020 and later are not measured.
-    if (currprefs.cpu_model <= 68010 && currprefs.cpu_cycle_exact) {
+    // load (0 of 50 with neither, 36 with the beam alone). The cycle-exact 68020 the same (phase
+    // 5's B1, once a restore keeps its prefetch pipeline): its A1200 replays of a frame-start
+    // state are the live run at frames 120 and 150, where before 2 and 0 of 4 were. The CPU's
+    // colour clock is spent past the CPU tracer's playback, which would count it against the
+    // instruction it replays. The 68030 and later are not measured (WinUAE has no tracer there).
+    if (currprefs.cpu_model <= 68020 && currprefs.cpu_cycle_exact) {
         peekaboo_custom_beam_on(1);
-        x_do_cycles(CYCLE_UNIT);
+        peekaboo_cpu_hold_cycles(CYCLE_UNIT);
     }
     pkl_sound_set_pending(g_restore_audio.data(), g_restore_audio.size());
     // The capture held is of the timeline left behind; the next is taken once the tracer is back.
