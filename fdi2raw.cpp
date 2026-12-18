@@ -323,8 +323,15 @@ static void fdi_decode (uae_u8 *stream, int size, uae_u8 *out)
 static int decode_raw_track (FDI *fdi)
 {
 	int size = get_u32(fdi->track_src);
+	/* the cells follow the bit count; fdi2raw_loadtrack takes the track's length from fdi->out */
+	fdi->track_src += 4;
+	if (size <= 0 || size > MAX_DST_BUFFER * 8 || ((size + 7) >> 3) > fdi->track_src_len - 4) {
+		fdi->err = 1;
+		return -1;
+	}
 	memcpy (fdi->track_dst, fdi->track_src, (size + 7) >> 3);
 	fdi->track_src += (size + 7) >> 3;
+	fdi->out = size;
 	return size;
 }
 
@@ -376,6 +383,10 @@ static void add_mfm_sync_bit (FDI *fdi)
 		fdi->err = 1;
 	}
 	fdi->out++;
+	if (fdi->out >= MAX_DST_BUFFER * 8) {
+		fdi->err = 1;
+		fdi->out = 1;
+	}
 }
 
 #define BIT_BYTEOFFSET ((fdi->out) >> 3)
@@ -1388,6 +1399,8 @@ STATIC_INLINE void addbit (uae_u8 *p, int bit)
 {
 	int off1 = bitoffset / 8;
 	int off2 = bitoffset % 8;
+	if (bitoffset >= MAX_TIMING_BUFFER / 2)
+		return;
 	p[off1] |= bit << (7 - off2);
 	bitoffset++;
 }
@@ -1770,7 +1783,7 @@ static void fdi2_decode (FDI *fdi, unsigned long totalavg, uae_u32 *avgp, uae_u3
 			for (j = real_size; j > 1; j--)
 				addbit (d, 0);
 			addbit (d, 1);
-			for (j = 0; j < real_size; j++)
+			for (j = 0; j < real_size && pt < fdi->track_dst_buffer_timing + MAX_TIMING_BUFFER / 2; j++)
 				*pt++ = (uae_u16)(pulse / real_size);
 		}
 
@@ -1866,6 +1879,9 @@ static int decode_lowlevel_track (FDI *fdi, int track, struct fdi_cache *cache)
 			idx_off3 = 4;
 		}
 	} else {
+		idx_off1 = 0;
+		idx_off2 = 1;
+		idx_off3 = 2;
 		idxp = fdi_malloc (uae_u8, pulses * 2);
 		idx_free = 1;
 		for (i = 0; i < pulses; i++) {
