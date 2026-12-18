@@ -3121,6 +3121,9 @@ static uae_u32 REGPARAM2 clock_bget(uaecptr addr)
 	time_t t = time(0);
 	t += currprefs.cs_rtc_adjust;
 	ct = localtime(&t);
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(rtc_time, &ct);
+#endif
 	addr >>= 2;
 	return getclockreg(addr, ct);
 }

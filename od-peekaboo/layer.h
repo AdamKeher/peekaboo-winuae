@@ -101,6 +101,8 @@ void pkl_blocks_get(uint32_t kind, PkcLineRange* range);
 /* Bartman's drawing (PKC_STREAM_DEBUG_DRAW, PuAE's 1520). */
 PkcStatus pkl_debug_draw_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
 void pkl_debug_draw_clear(void);
+/* The fixed clock (fixedrtc.cpp): seconds since 1970, 0 the host's clock. */
+void pkl_rtc_fixed_set(long long seconds);
 /* The blitter visualisation (blitvis.cpp, part D2). */
 void pkl_blitvis_enable(bool on);
 void pkl_blitvis_clear(void);

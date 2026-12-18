@@ -20,6 +20,9 @@ uae_u8 get_clock_msm(struct rtc_msm_data *data, int addr, struct tm *ct)
 		time_t t = time (0);
 		t += currprefs.cs_rtc_adjust;
 		ct = localtime (&t);
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(rtc_time, &ct);
+#endif
 	}
 	year = ct->tm_year;
 	if (data->yearmode && year >= 100)
@@ -105,6 +108,9 @@ uae_u8 get_clock_ricoh(struct rtc_ricoh_data *data, int addr, struct tm *ct)
 		time_t t = time (0);
 		t += currprefs.cs_rtc_adjust;
 		ct = localtime (&t);
+#ifdef PEEKABOO_CORE
+		PEEKABOO_HOOK(rtc_time, &ct);
+#endif
 	}
 	switch (addr)
 	{

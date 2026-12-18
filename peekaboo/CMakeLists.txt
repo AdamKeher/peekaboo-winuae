@@ -164,6 +164,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/bartman.cpp"
     "${WINUAE_ROOT}/od-peekaboo/blocks.cpp"
     "${WINUAE_ROOT}/od-peekaboo/blitvis.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/fixedrtc.cpp"
     "${WINUAE_ROOT}/od-peekaboo/chipcheck.cpp"
     "${WINUAE_ROOT}/od-peekaboo/dma.cpp"
     "${WINUAE_ROOT}/od-peekaboo/hostio.cpp"

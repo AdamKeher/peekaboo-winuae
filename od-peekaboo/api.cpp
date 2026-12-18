@@ -767,6 +767,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
                      (uint64_t(1) << PKC_KNOB_AUDIO_CHANNEL_MASK) |
                      (uint64_t(1) << PKC_KNOB_BPLCON1_SCROLL);
     // Part D3 and D4 (blocks.cpp): the write blocks and the blitter's kill switch.
+    out.knob_mask |= uint64_t(1) << PKC_KNOB_RTC_FIXED; // the stretch (fixedrtc.cpp)
     out.knob_mask |= (uint64_t(1) << PKC_KNOB_COPPER_BLOCK) |
                      (uint64_t(1) << PKC_KNOB_BPLPTR_BLOCK) |
                      (uint64_t(1) << PKC_KNOB_BLITTER_WRITES);
@@ -2732,6 +2733,12 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
         }
         peekaboo_blitter_writes_off = value == 0;
         return PKC_OK;
+    case PKC_KNOB_RTC_FIXED: // any time: the host sets it at a machine's load
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        pkl_rtc_fixed_set(value);
+        return PKC_OK;
     case PKC_KNOB_STATE_CAPTURE:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_set: no such index");
@@ -2815,10 +2822,13 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
     case PKC_KNOB_AUDIO_CHANNEL_MASK:
     case PKC_KNOB_BPLCON1_SCROLL:
     case PKC_KNOB_BLITTER_WRITES:
+    case PKC_KNOB_RTC_FIXED:
         if (index != 0) {
             return fail(PKC_E_ARGUMENT, "knob_get: no such index");
         }
-        if (kind == PKC_KNOB_BLITTER_WRITES) {
+        if (kind == PKC_KNOB_RTC_FIXED) {
+            *value = peekaboo_rtc_fixed_base;
+        } else if (kind == PKC_KNOB_BLITTER_WRITES) {
             *value = peekaboo_blitter_writes_off ? 0 : 1;
         } else if (kind == PKC_KNOB_BPLCON1_SCROLL) {
             *value = g_bplcon1_scroll ? 1 : 0;

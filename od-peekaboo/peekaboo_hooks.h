@@ -89,6 +89,18 @@ static inline void peekaboo_hook_bpl_fetch(int plane, unsigned int pt, int hpos,
         peekaboo_blitvis_fetch(plane, pt, hpos, bytes);
     }
 }
+/* The fixed clock (od-peekaboo/fixedrtc.cpp, PKC_KNOB_RTC_FIXED, PuAE's 1610): rtc_time after
+ * each localtime() of the battery-backed clock (rtc.cpp's two chips, cia.cpp's clock_bget) gives
+ * the fixed time instead while one is set. Inline and flag-tested. */
+struct tm;
+extern long long peekaboo_rtc_fixed_base;
+struct tm* peekaboo_rtc_now(void);
+static inline void peekaboo_hook_rtc_time(struct tm** ct)
+{
+    if (peekaboo_rtc_fixed_base) {
+        *ct = peekaboo_rtc_now();
+    }
+}
 /* The write blocks and the blitter's kill switch (od-peekaboo/blocks.cpp, PuAE's 1040 and 1050).
  * custom.cpp, custom_wput_copper(): copper_blocked at the top drops a copper write on a blocked
  * line before anything sees it (PKC_KNOB_COPPER_BLOCK); copper_reg_chip after get_reg_chip()
