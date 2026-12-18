@@ -60,6 +60,9 @@ extern int peekaboo_hostio_get_status(void* out, int size);
 extern int peekaboo_serial_set_port(const char* name);
 extern int peekaboo_parallel_set_output(const char* path);
 extern int peekaboo_midi_set_devices(int out_device, int in_device);
+#if defined(BSDSOCKET) && defined(_WIN32)
+extern void deinit_socket_layer(void); // win32/bsdsock.cpp
+#endif
 extern void peekaboo_serial_out_push(int c);
 extern int peekaboo_serial_out_drain(char* out, int max, uint64_t* first, uint64_t* lost);
 extern void peekaboo_serial_out_clear(void); // drawing.cpp
@@ -556,6 +559,12 @@ void emulator_thread_main(void)
         write_log(_T("PEEKABOO: no natmem reservation; Zorro III boards will not fit\n"));
     }
     real_main(int(argv.size() - 1), argv.data());
+#if defined(BSDSOCKET) && defined(_WIN32)
+    // bsdsocket's socket thread, its window and its get threads (win32/bsdsock.cpp, the finishing
+    // run's part E3): WinUAE takes them down as the application exits. The CRT holds this image
+    // while they run, so without this it could never be unloaded (F23: one machine an image).
+    deinit_socket_layer();
+#endif
     // The image is unloaded after this thread (one machine an image, F23): give the address
     // space back rather than leave gigabytes reserved in the host for every machine it made.
     if (natmem_reserved) {
@@ -772,6 +781,12 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.media_mask |= 1u << PKC_MEDIA_CARTRIDGE;
     out.action_mask |= bit(PKC_ACTION_FREEZE);
     out.features |= PKC_FEATURE_CARTRIDGE;
+#ifdef BSDSOCKET
+    out.features |= PKC_FEATURE_BSDSOCKET; // bsdsocket_emu= (the finishing run's part E3)
+#endif
+#ifdef A2065
+    out.features |= PKC_FEATURE_A2065; // the A2065 on SLIRP's NAT, and uaenet.device (part E3)
+#endif
     out.media_mask |= 1u << PKC_MEDIA_PCMCIA;
     out.features |= PKC_FEATURE_PCMCIA;
     out.flags |= PKC_CAP_MEDIA_FLAGS;
