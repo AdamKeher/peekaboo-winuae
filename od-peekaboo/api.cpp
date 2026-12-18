@@ -559,6 +559,9 @@ void emulator_thread_main(void)
         write_log(_T("PEEKABOO: no natmem reservation; Zorro III boards will not fit\n"));
     }
     real_main(int(argv.size() - 1), argv.data());
+    // The live drives: each is a thread holding a serial port, and WinUAE's teardown leaves them
+    // (bridge.cpp). Running on after the image is unloaded, one would wake inside the next.
+    pkl_bridge_shutdown();
 #if defined(BSDSOCKET) && defined(_WIN32)
     // bsdsocket's socket thread, its window and its get threads (win32/bsdsock.cpp, the finishing
     // run's part E3): WinUAE takes them down as the application exits. The CRT holds this image
@@ -792,6 +795,14 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.flags |= PKC_CAP_MEDIA_FLAGS;
     out.flags |= PKC_CAP_STATE;
     out.flags |= PKC_CAP_DRIVE_TYPES; // peekaboo.drive.<n>.type in apply_config
+    if (pkl_bridge_available()) {
+        // The live drives: peekaboo.drive.<n>.bridge, their state, closing them all, the driver
+        // and port lists (bridge.cpp, the finishing run's part E4).
+        out.flags |= PKC_CAP_DRIVE_BRIDGES;
+        out.snapshot_mask |= bit(PKC_SNAP_DRIVE_BRIDGE);
+        out.action_mask |= bit(PKC_ACTION_DRIVE_BRIDGE_SHUTDOWN);
+        out.features |= PKC_FEATURE_FLOPPY_BRIDGE;
+    }
     out.flags |= PKC_CAP_IDENTIFY_ROM | PKC_CAP_EXTRACT_ARCHIVE; // services.cpp
     out.knob_mask = uint64_t(1) << PKC_KNOB_STATE_CAPTURE;
     out.knob_mask |= uint64_t(1) << PKC_KNOB_CLIPBOARD_SHARING;
@@ -1402,11 +1413,11 @@ Machine machine_kind(void)
 // One line of apply_config's text, checked before any is applied.
 struct ApplyLine
 {
-    enum Kind { Plain, Port, DriveType, Picture, HostPort, Midi } kind = Plain;
+    enum Kind { Plain, Port, DriveType, Picture, HostPort, Midi, Bridge } kind = Plain;
     std::string line;  // as given, for messages and the configuration
     std::string key;   // Plain: WinUAE's key; Picture: the peekaboo.picture.* key
-    std::string value; // Plain, Picture: its value
-    int n = 0;         // Port, DriveType: the port or the drive; Midi: the device
+    std::string value; // Plain, Picture: its value; Bridge: the drive's configuration
+    int n = 0;         // Port, DriveType, Bridge: the port or the drive; Midi: the device
     PortDevice device = PortDevice::None;
     int type = 0; // DriveType: -1 none, 0-2 floppy<n>type
 };
@@ -1512,6 +1523,21 @@ PkcStatus parse_apply_line(const std::string& raw, int line_no, ApplyLine& out)
             out.type = int(t);
             return PKC_OK;
         }
+        if (f == "bridge") {
+            // A live drive (FloppyBridge) in the drive: its configuration, empty for none. Taken
+            // with no machine, as PuAE takes it (bridge.cpp).
+            if (!pkl_bridge_available()) {
+                return fail(PKC_E_UNSUPPORTED, where + ": this build has no live drives");
+            }
+            if (!pkl_bridge_config_fits(value)) {
+                return fail(PKC_E_CONFIG, where + ": the core refused drive " + std::to_string(n) +
+                                              "'s live-drive configuration (too long)");
+            }
+            out.kind = ApplyLine::Bridge;
+            out.n = n;
+            out.value = value;
+            return PKC_OK;
+        }
         if (f == "enabled" && (value == "0" || value == "1")) {
             out.kind = ApplyLine::DriveType;
             out.n = n;
@@ -1578,7 +1604,8 @@ PkcStatus api_apply_config(PkcCore* core, const char* uae_lines, PkcApplyResult*
     bool drives = false;
     for (const ApplyLine& line : lines) {
         if (line.kind != ApplyLine::Port && line.kind != ApplyLine::Picture &&
-            line.kind != ApplyLine::HostPort && line.kind != ApplyLine::Midi) {
+            line.kind != ApplyLine::HostPort && line.kind != ApplyLine::Midi &&
+            line.kind != ApplyLine::Bridge) {
             if (line.kind == ApplyLine::Plain) {
                 plain = true;
             } else {
@@ -1622,6 +1649,12 @@ PkcStatus api_apply_config(PkcCore* core, const char* uae_lines, PkcApplyResult*
         }
         if (midi) {
             peekaboo_midi_set_devices(midi_out, midi_in);
+        }
+    }
+    // A live drive opens or closes at the machine's next vertical blank (bridge.cpp).
+    for (const ApplyLine& line : lines) {
+        if (line.kind == ApplyLine::Bridge) {
+            pkl_bridge_apply(line.n, line.value, machine == Machine::Running);
         }
     }
     // The picture (peekaboo.picture.*) is the core's own, read as each frame is shown.
@@ -2216,6 +2249,11 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
         return pkl_dma_record(index, rec, cap, needed);
     case PKC_SNAP_DRIVE:
         return pkl_drive_snapshot(index, rec, cap, needed);
+    case PKC_SNAP_DRIVE_BRIDGE: // a live drive's state, machine or not, as PuAE's (bridge.cpp)
+        if (!pkl_bridge_available()) {
+            return fail(PKC_E_UNSUPPORTED, "get_snapshot: this build has no live drives");
+        }
+        return pkl_bridge_snapshot(index, rec, cap, needed);
     case PKC_SNAP_DISPLAY_GEOMETRY: {
         if (g_pixels.empty()) {
             return fail(PKC_E_STATE, "get_snapshot: no frame shown yet");
@@ -3141,6 +3179,12 @@ PkcStatus api_action(PkcCore* core, uint32_t kind, const void*, size_t)
     if (PkcStatus s = check(core, "action"); s != PKC_OK) {
         return s;
     }
+    if (kind == PKC_ACTION_DRIVE_BRIDGE_SHUTDOWN && pkl_bridge_available()) {
+        // Every live drive closed now, machine or not: a FloppyBridge worker thread holds its
+        // serial port, and nothing in WinUAE's teardown stops it (bridge.cpp).
+        pkl_bridge_shutdown();
+        return PKC_OK;
+    }
     if (!g_configured) {
         return fail(PKC_E_STATE, "action: not configured");
     }
@@ -3230,8 +3274,14 @@ PkcStatus api_extract_archive(const char* archive, const char* dest_dir)
     return pkl_extract_archive(archive, dest_dir);
 }
 PkcStatus api_whdload_prepare(const PkcWhdloadRequest*, PkcWhdloadResult*) { return unsupported("whdload_prepare"); }
-PkcStatus api_drive_bridge_drivers(char*, size_t, size_t*) { return unsupported("drive_bridge_drivers"); }
-PkcStatus api_drive_bridge_ports(char*, size_t, size_t*) { return unsupported("drive_bridge_ports"); }
+PkcStatus api_drive_bridge_drivers(char* buf, size_t cap, size_t* needed)
+{
+    return pkl_bridge_list(false, buf, cap, needed);
+}
+PkcStatus api_drive_bridge_ports(char* buf, size_t cap, size_t* needed)
+{
+    return pkl_bridge_list(true, buf, cap, needed);
+}
 
 const PkcApi g_api = {
     sizeof(PkcApi),
@@ -3512,6 +3562,7 @@ void peekaboo_hook_frame_end(void)
     g_stop.frame_ended = 1;
     pkl_stops_frame_end();
     pkl_media_hold_protection();
+    pkl_bridge_frame_end(); // a live drive given before the first run (bridge.cpp)
     pkl_pcmcia_frame_end();
     pkl_hostio_frame_end();
     bplcon1_frame_end();

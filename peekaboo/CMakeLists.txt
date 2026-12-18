@@ -56,6 +56,8 @@ if(NOT PEEKABOO_FLAC_FOUND)
     message(STATUS "peekaboo_core: no libFLAC through pkg-config; CHD images are off")
     list(APPEND PEEKABOO_UPSTREAM_OFF WITH_CHD)
 endif()
+# WITH_FLOPPYBRIDGE stays off here, where it means upstream's floppybridge_lib.cpp, which loads
+# FloppyBridge.dll: the live drives are on, with the drivers compiled in, built below.
 # WITH_LIBMPEG2 stays off here, where it means upstream's pkg-config probe: the CD32 FMV module's
 # MPEG decode is on, from the libmpeg2 0.5.1 in od-peekaboo/deps (PuAE's copy, plain C with
 # every acceleration off), built below.
@@ -186,6 +188,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/bartman.cpp"
     "${WINUAE_ROOT}/od-peekaboo/blocks.cpp"
     "${WINUAE_ROOT}/od-peekaboo/blitvis.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/bridge.cpp"
     "${WINUAE_ROOT}/od-peekaboo/fixedrtc.cpp"
     "${WINUAE_ROOT}/od-peekaboo/rtg.cpp"
     "${WINUAE_ROOT}/od-peekaboo/chipset.cpp"
@@ -290,6 +293,44 @@ set_target_properties(peekaboo_libmpeg2 PROPERTIES
 target_compile_definitions(winuae_unix_core_defs INTERFACE WITH_LIBMPEG2=1)
 target_include_directories(winuae_core PRIVATE "${peekaboo_libmpeg2}/include")
 target_link_libraries(peekaboo_core PRIVATE peekaboo_libmpeg2)
+
+# The live drives (FloppyBridge; the finishing run's part E4): the drivers compiled in, from
+# od-peekaboo/deps/floppybridge (PuAE's set: DrawBridge, Greaseweazle, SuperCard Pro and the XCopy
+# drivers), and od-peekaboo/floppybridge_lib.cpp, PuAE's static factory over them, for upstream's
+# floppybridge_lib.cpp, which loads FloppyBridge.dll. disk.cpp's FLOPPYBRIDGE code is upstream's.
+# The drivers are built as PuAE builds them: plain MinGW on Windows (they test WIN32 for the
+# Windows API), not with the settings WinUAE's own files need.
+set(peekaboo_floppybridge "${WINUAE_ROOT}/od-peekaboo/deps/floppybridge")
+add_library(peekaboo_floppybridge STATIC
+    "${peekaboo_floppybridge}/AdmXCopyBridge.cpp"
+    "${peekaboo_floppybridge}/AdmXCopyBufferedBridge.cpp"
+    "${peekaboo_floppybridge}/ArduinoFloppyBridge.cpp"
+    "${peekaboo_floppybridge}/ArduinoInterface.cpp"
+    "${peekaboo_floppybridge}/CommonBridgeTemplate.cpp"
+    "${peekaboo_floppybridge}/GreaseWeazleBridge.cpp"
+    "${peekaboo_floppybridge}/GreaseWeazleInterface.cpp"
+    "${peekaboo_floppybridge}/RotationExtractor.cpp"
+    "${peekaboo_floppybridge}/SerialIO.cpp"
+    "${peekaboo_floppybridge}/SuperCardProBridge.cpp"
+    "${peekaboo_floppybridge}/SuperCardProInterface.cpp"
+    "${peekaboo_floppybridge}/XCopyLink.cpp"
+    "${peekaboo_floppybridge}/ftdi.cpp"
+    "${peekaboo_floppybridge}/pll.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/floppybridge_lib.cpp"
+)
+# floppybridge_abstract.h and floppybridge_lib.h are upstream's (floppybridge/), with the four
+# methods the drivers' 2024 interface has.
+target_include_directories(peekaboo_floppybridge PRIVATE
+    "${peekaboo_floppybridge}" "${WINUAE_ROOT}/floppybridge")
+set_target_properties(peekaboo_floppybridge PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+    POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+target_compile_definitions(winuae_unix_core_defs INTERFACE FLOPPYBRIDGE=1)
+target_link_libraries(peekaboo_core PRIVATE peekaboo_floppybridge)
+if(WIN32)
+    # setupapi: SerialIO's port list; uuid: its GUID_DEVINTERFACE_COMPORT; ws2_32: SuperCard Pro.
+    target_link_libraries(peekaboo_core PRIVATE setupapi uuid ws2_32)
+endif()
 if(WIN32)
     # One DLL with no MinGW runtime DLLs beside it. Only PKC_EXPORT (dllexport) is exported.
     target_link_options(peekaboo_core PRIVATE -static -static-libgcc -static-libstdc++)

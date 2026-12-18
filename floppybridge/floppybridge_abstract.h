@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <functional>
 
 #ifdef _WIN32
@@ -128,6 +129,8 @@ public:
 	// Check if the disk has changed.  Basically returns FALSE if theres no disk in the drive
 	virtual bool hasDiskChanged()  = 0;
 
+	// Return TRUE if the drive is still connected and working
+	virtual bool isStillWorking() { return true; };
 
 
 	/////////////////////// Reading Data /////////////////////////////////////////////////////
@@ -139,6 +142,15 @@ public:
 
 	// This returns a single MFM bit at the position provided
 	virtual bool getMFMBit(const int mfmPositionBits)  = 0;
+
+	// Requests an entire track of data.  Returns 0 if the track is not available
+	virtual int getMFMTrack(bool side, unsigned int track, bool resyncRotation, const int bufferSizeInBytes, void* output) = 0;
+
+	// write data to the MFM track buffer to be written to disk - poll isWriteComplete to check for completion
+	virtual bool writeMFMTrackToBuffer(bool side, unsigned int track, bool writeFromIndex, int sizeInBytes, void* mfmData) = 0;
+
+	// A special mode that DISABLES FloppyBridge from auto-reading tracks and allows writeMFMTrackToBuffer and getMFMTrack to operate directly.
+	virtual bool setDirectMode(bool directModeEnable) = 0;
 
 	// This asks the time taken to read the bit at mfmPositionBits.  1000=100%, <1000 data is read faster, >1000 data is read slower.
 	// This number is used in a loop (scaled) starting with a number, and decrementing by this number.

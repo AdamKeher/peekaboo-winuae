@@ -285,6 +285,10 @@ public:
 	virtual bool isMFMPositionAtIndex(int mfmPositionBits) override;
 	virtual bool isMFMDataAvailable() override;
 	virtual bool getMFMBit(const int mfmPositionBits) override;
+	virtual bool isStillWorking() override;
+	virtual int getMFMTrack(bool side, unsigned int track, bool resyncRotation, const int bufferSizeInBytes, void* output) override;
+	virtual bool writeMFMTrackToBuffer(bool side, unsigned int track, bool writeFromIndex, int sizeInBytes, void* mfmData) override;
+	virtual bool setDirectMode(bool directModeEnable) override;
 	virtual int getMFMSpeed(const int mfmPositionBits) override;
 	virtual void mfmSwitchBuffer(bool side) override;
 	virtual void setSurface(bool side) override;

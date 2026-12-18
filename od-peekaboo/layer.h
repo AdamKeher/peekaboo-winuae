@@ -270,6 +270,16 @@ size_t pkl_poll_events(PkcEvent* out, size_t cap);
 // Queues an event for poll_events (any thread).
 void pkl_push_event(const PkcEvent& ev);
 PkcStatus pkl_drive_snapshot(uint32_t index, void* rec, size_t cap, size_t* needed);
+/* The live drives (FloppyBridge), as PuAE's adm_bridge_* (bridge.cpp, the finishing run's part
+ * E4). apply: the host thread, the machine stopped; a machine not running yet gets the drive at
+ * its first frame end. shutdown: every live drive closed, the machine stopped or ended. */
+bool pkl_bridge_available(void);
+bool pkl_bridge_config_fits(const std::string& config);
+void pkl_bridge_apply(int n, const std::string& config, bool machine_running);
+void pkl_bridge_frame_end(void);
+PkcStatus pkl_bridge_snapshot(uint32_t index, void* rec, size_t cap, size_t* needed);
+int pkl_bridge_shutdown(void);
+PkcStatus pkl_bridge_list(bool ports, char* buf, size_t cap, size_t* needed);
 PkcStatus pkl_media_insert(int drive, const char* path, uint32_t flags);
 PkcStatus pkl_media_eject(int drive);
 PkcStatus pkl_media_get(int drive, PkcMediaInfo* info);

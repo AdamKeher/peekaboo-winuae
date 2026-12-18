@@ -6535,4 +6535,38 @@ int peekaboo_disk_read_track(int num, int track, uae_u8 *buf, int buflen)
 	zfile_fseek(drv->diskfile, tid->offs, SEEK_SET);
 	return (int)zfile_fread(buf, 1, toread, drv->diskfile);
 }
+#ifdef FLOPPYBRIDGE
+/* od-peekaboo/bridge.cpp: drive num's live drive, and its driver's name once it has opened. */
+FloppyBridgeAPI *peekaboo_disk_bridge(int num, const char **driver)
+{
+	*driver = num >= 0 && num < 4 && bridge_driver[num] ? bridge_driver[num]->name : NULL;
+	return num >= 0 && num < 4 ? bridges[num] : NULL;
+}
+/* Every live drive closed now, as PuAE's adm_bridge_shutdown_all: only a running machine's prefs
+   change closes one here, and a machine that ends has none. */
+int peekaboo_disk_bridge_shutdown(void)
+{
+	int n = 0;
+	for (int dr = 0; dr < 4; dr++) {
+		if (bridges[dr]) {
+			bridges[dr]->shutdown();
+			delete bridges[dr];
+			bridges[dr] = NULL;
+			n++;
+		}
+		floppy[dr].bridge = NULL;
+		bridge_driver[dr] = NULL;
+		bridge_type[dr] = -1;
+		if (floppy[dr].filetype == ADF_FLOPPYBRIDGE)
+			floppy[dr].filetype = ADF_NONE;
+		for (struct uae_prefs *p : { &currprefs, &changed_prefs }) {
+			if (p->floppyslots[dr].dfxtype == DRV_FB) {
+				p->floppyslots[dr].dfxtype = DRV_35_DD;
+				p->floppyslots[dr].dfxprofile[0] = 0;
+			}
+		}
+	}
+	return n;
+}
+#endif
 #endif
