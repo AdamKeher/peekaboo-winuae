@@ -417,7 +417,7 @@ static uae_u32 uaelib_demux_common(TrapContext *ctx, uae_u32 ARG0, uae_u32 ARG1,
 			return d0;
 		}
 #ifdef PEEKABOO_CORE
-		case 88: return PEEKABOO_HOOK(uaelib_barto, ctx, ARG1, ARG2);
+		case 88: return PEEKABOO_HOOK(uaelib_barto, ctx, ARG1, ARG2, ARG3, ARG4);
 #endif
 
 	}

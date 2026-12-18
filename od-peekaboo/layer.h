@@ -95,6 +95,9 @@ void pkl_idle_record(bool start);
 
 /* bartman.cpp: Bartman's uaelib gateway (PuAE's 0350-0370). */
 void pkl_bartman_clear(void);
+/* Bartman's drawing (PKC_STREAM_DEBUG_DRAW, PuAE's 1520). */
+PkcStatus pkl_debug_draw_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
+void pkl_debug_draw_clear(void);
 bool pkl_bartman_force_boot_rom(void);
 void pkl_bartman_set_force_boot_rom(bool on);
 PkcStatus pkl_bartman_resources(void* rec, size_t cap, size_t* needed);

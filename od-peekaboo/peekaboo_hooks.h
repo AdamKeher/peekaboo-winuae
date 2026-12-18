@@ -41,11 +41,11 @@ void peekaboo_hook_pot_pullup(int port, int line, int* charge);
  * mappings the core hasn't: od-peekaboo says them again for what is in the ports. */
 void peekaboo_hook_input_rescanned(void);
 void peekaboo_hook_serial_out(int c);
-/* uaelib.cpp, uaelib_demux_common: UaeLib(88, command, argument), Bartman's debug_*() calls
- * (od-peekaboo/bartman.cpp, PuAE's 0360). */
+/* uaelib.cpp, uaelib_demux_common: UaeLib(88, command, a2, a3, a4), Bartman's debug_*() calls
+ * (od-peekaboo/bartman.cpp, PuAE's 0360 and 1520). */
 struct TrapContext;
 unsigned int peekaboo_hook_uaelib_barto(struct TrapContext *ctx, unsigned int command,
-                                        unsigned int arg);
+                                        unsigned int arg, unsigned int arg3, unsigned int arg4);
 /* custom.cpp: a custom register written. custom_wput_1 passes copper_access (1: the copper's,
  * which its own hook in custom_wput_copper has, with 2 and the copper's address). */
 void peekaboo_hook_reg_write(unsigned int addr, unsigned int value, unsigned int pc, int copper);

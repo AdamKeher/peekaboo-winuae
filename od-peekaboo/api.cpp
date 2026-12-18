@@ -779,6 +779,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.snapshot_mask |= bit(PKC_SNAP_DEBUG_GATE) | bit(PKC_SNAP_DEBUG_RESOURCES);
     out.action_mask |= bit(PKC_ACTION_CLEAR_DEBUG_RESOURCES);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_FORCE_BOOT_ROM;
+    out.stream_mask |= bit(PKC_STREAM_DEBUG_DRAW); // part D (bartman.cpp)
     out.stream_mask |= bit(PKC_STREAM_BPLPT) | bit(PKC_STREAM_SPRPT); // part E (events.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DMA_RECORD);                     // part E (dma.cpp)
     out.stream_mask |= bit(PKC_STREAM_CPU_WAIT);                       // part E (cpuwait.cpp)
@@ -2441,6 +2442,11 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_chipcheck_read(cursor, records, cap, info);
+    case PKC_STREAM_DEBUG_DRAW:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_debug_draw_read(cursor, records, cap, info);
     case PKC_STREAM_GUEST_DEBUG:
     case PKC_STREAM_FRAME_TIMING:
         if (index != 0) {
@@ -2542,6 +2548,9 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
         return PKC_OK;
     case PKC_STREAM_CHIPCHECK:
         pkl_chipcheck_clear();
+        return PKC_OK;
+    case PKC_STREAM_DEBUG_DRAW:
+        pkl_debug_draw_clear();
         return PKC_OK;
     case PKC_STREAM_GUEST_DEBUG:
         pkl_guestdbg_clear();
