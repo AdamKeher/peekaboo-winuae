@@ -319,14 +319,7 @@ static void record_dma_blit(uae_u16 reg, uae_u16 v, uae_u32 addr)
 		}
 	}
 	if (memwatch_enabled) {
-		if (reg == 0) {
-			uae_u32 mask = MW_MASK_BLITTER_D_N;
-			if (blitfill_c)
-				mask = MW_MASK_BLITTER_D_F;
-			if (blitline_c)
-				mask = MW_MASK_BLITTER_D_L;
-			debug_putpeekdma_chipram(addr, v, mask, reg);
-		} else if (reg == 0x70) {
+		if (reg == 0x70) {
 			debug_getpeekdma_chipram(addr, MW_MASK_BLITTER_C, reg);
 		} else if (reg == 0x72) {
 			debug_getpeekdma_chipram(addr, MW_MASK_BLITTER_B, reg);
@@ -1407,7 +1400,7 @@ static void blitter_doddma_new(struct rgabuf *rga, bool addmod)
 {
 	uaecptr pt = rga->pv;
 	record_dma_blit(rga->reg, blt_info.bltddat, pt);
-	blit_chipmem_agnus_wput(pt, blt_info.bltddat, MW_MASK_BLITTER_D_N);
+	blit_chipmem_agnus_wput(pt, blt_info.bltddat, blitfill_c ? MW_MASK_BLITTER_D_F : MW_MASK_BLITTER_D_N);
 	regs.chipset_latch_rw = blt_info.bltddat;
 
 #if BLIT_TRACE == 2

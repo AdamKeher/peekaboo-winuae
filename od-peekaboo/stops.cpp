@@ -1290,21 +1290,6 @@ void gdb_target_watch_hit(int slot, uaecptr addr, int size, int rwi, uae_u32 sou
     if (g_quiet) {
         return; // the SMC detector and the watch log are silent while history replays
     }
-    // F46: the cycle-exact blitter reports each D write twice, from record_dma_blit() and again
-    // from blit_chipmem_agnus_wput(), on the same cycle; the first (with the fill and line masks)
-    // is the record, as PuAE's 1750 makes it one.
-    static evt_t d_cycle = ~evt_t(0);
-    static uaecptr d_addr = 0;
-    static int d_slot = -1;
-    if (source & (MW_MASK_BLITTER_D_N | MW_MASK_BLITTER_D_L | MW_MASK_BLITTER_D_F)) {
-        const evt_t now = get_cycles();
-        if (now == d_cycle && addr == d_addr && slot == d_slot) {
-            return;
-        }
-        d_cycle = now;
-        d_addr = addr;
-        d_slot = slot;
-    }
     if (g_smc_slot[slot]) {
         pkl_smc_write(addr, size, value, source); // a write onto RAM, for the SMC detector
         return;
