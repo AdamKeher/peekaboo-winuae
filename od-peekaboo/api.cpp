@@ -2910,7 +2910,7 @@ PkcStatus api_rev_get_icount(PkcCore* core, uint64_t* icount)
         return fail(PKC_E_STATE, "rev_get_icount: no machine");
     }
     if (!pkl_rev_supported()) {
-        return unsupported("rev_get_icount (reverse execution on this CPU)");
+        return fail(PKC_E_UNSUPPORTED, pkl_rev_refusal("rev_get_icount"));
     }
     *icount = pkl_rev_icount();
     return PKC_OK;
@@ -2925,7 +2925,7 @@ PkcStatus api_rev_set_icount(PkcCore* core, uint64_t icount)
         return fail(PKC_E_STATE, "rev_set_icount: no machine");
     }
     if (!pkl_rev_supported()) {
-        return unsupported("rev_set_icount (reverse execution on this CPU)");
+        return fail(PKC_E_UNSUPPORTED, pkl_rev_refusal("rev_set_icount"));
     }
     pkl_rev_set_icount(icount);
     return PKC_OK;

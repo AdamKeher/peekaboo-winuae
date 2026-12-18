@@ -1396,7 +1396,7 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
     case PKC_COND_ICOUNT:
         // A position already passed stays armed, as PuAE's; the host disarms it as it fires.
         if (machine && !pkl_rev_supported()) {
-            return pkl_fail(PKC_E_UNSUPPORTED, "stop_add: reverse execution on this CPU");
+            return pkl_fail(PKC_E_UNSUPPORTED, pkl_rev_refusal("stop_add").c_str());
         }
         break;
     default: // PKC_COND_BEAM

@@ -200,6 +200,8 @@ uint64_t pkl_rev_icount(void);
 void pkl_rev_set_icount(uint64_t icount);
 void pkl_rev_frame_end(void);
 bool pkl_rev_supported(void);
+/* Why not, for a PKC_E_UNSUPPORTED: the CPU settings it read. */
+std::string pkl_rev_refusal(const char* what);
 void pkl_rev_set_ring(bool on);
 bool pkl_rev_ring_on(void);
 bool pkl_rev_ring_pc(uint64_t pos, uint32_t* pc);

@@ -32,6 +32,7 @@
 #include "layer.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -246,7 +247,22 @@ void pkl_rev_forget(void)
 // Reverse execution needs the frame-start capture on an instruction stream it can replay to the
 // same instruction, and the count. Step B's first stage: the two 68000 loops (cycle-exact or
 // compatible), as PuAE's 1530; not the JIT, and not m68k_run_2, which doesn't count.
+// A 68020 or later is refused (core-api.md F51): the fork's A1200 and CD32 run m68k_run_2ce, where
+// two replays of one frame-start state part at the instruction the save cut, by the run before the
+// load; the A4030 runs m68k_run_2ce with no CPU tracer, the A4040 m68k_run_3ce, which counts after
+// do_specialties().
 bool pkl_rev_supported(void)
 {
     return currprefs.cpu_model <= 68010 && (currprefs.cpu_cycle_exact || currprefs.cpu_compatible);
+}
+
+std::string pkl_rev_refusal(const char* what)
+{
+    char text[200];
+    snprintf(text, sizeof(text),
+             "%s: reverse execution on this CPU (a %d, cycle-exact %d, compatible %d, JIT %d, "
+             "MMU %d; it counts on a 68000 or 68010)",
+             what, currprefs.cpu_model, currprefs.cpu_cycle_exact ? 1 : 0,
+             currprefs.cpu_compatible ? 1 : 0, currprefs.cachesize ? 1 : 0, currprefs.mmu_model);
+    return text;
 }
