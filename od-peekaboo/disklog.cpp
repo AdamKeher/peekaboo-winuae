@@ -9,6 +9,12 @@
  * transfer before the slot stores its last word, so that word is put in the payload late, as
  * PuAE's 1800 does. The DSKLEN write's PC and source come from the reg_write hook
  * (pkl_disk_trigger). drive_write_adf_amigados() calls PEEKABOO_HOOK(disk_write, drive, track).
+ *
+ * The disk stop, PKC_COND_DISK (the finishing run's part C1), is PuAE's 0690 on the same hooks:
+ * the access, cylinder, side and DMA window are judged as the transfer starts, so the stop lands
+ * after the instruction that wrote DSKLEN; a sector is judged as it ends, from the MFM headers in
+ * the payload. The hit is the transfer's record, raised through debug_remote_interrupt() and
+ * taken by stops.cpp at the next instruction boundary, as the copper step's is.
  */
 // clang-format off: WinUAE's headers need this order.
 #include "sysconfig.h"
@@ -19,6 +25,7 @@
 #include "custom.h"
 #include "events.h"
 #include "newcpu.h"
+#include "debug.h"
 // clang-format on
 
 #include "layer.h"
@@ -90,7 +97,101 @@ PkcStatus read_ring(const R* ring, uint64_t size, uint64_t count, uint32_t gener
     return PKC_OK;
 }
 
+// ---- The disk stop (PKC_COND_DISK, PuAE's 0690) ----
+
+struct DiskBreak
+{
+    bool armed = false;
+    int access = 0; // 0 any, 1 read, 2 write
+    int cyl = -1, side = -1, sector = -1;
+    uint32_t lo = 0, hi = 0xFFFFFFFFu;
+};
+DiskBreak g_bp;
+bool g_bp_hit = false;
+PkcDiskDmaRecord g_bp_event{};
+
+// What is known as the transfer starts (PuAE's adm_disk_bp_match_arm).
+bool bp_match_arm(const PkcDiskDmaRecord& e)
+{
+    if (!g_bp.armed) {
+        return false;
+    }
+    if ((g_bp.access == 1 && e.direction != 2) || (g_bp.access == 2 && e.direction != 3)) {
+        return false;
+    }
+    if ((g_bp.cyl >= 0 && e.cyl != uint8_t(g_bp.cyl)) ||
+        (g_bp.side >= 0 && e.side != uint8_t(g_bp.side))) {
+        return false;
+    }
+    const uint32_t lo = e.dskpt_start;
+    const uint32_t hi = lo + uint32_t(e.words) * 2u;
+    return !(hi <= g_bp.lo || lo > g_bp.hi);
+}
+
+// Two $4489 syncs, then the odd/even info long whose second byte is the sector (PuAE's
+// adm_disk_payload_has_sector), at any of the 16 bit shifts: a read without WORDSYNC (Kickstart
+// 1.3's trackdisk) starts wherever the head is, so its syncs need not sit on a word (core-api.md
+// F57). PuAE's looks only at shift 0, where its unsynced reads happen to land.
+uint32_t word_at(const uint8_t* p, uint32_t bit)
+{
+    const uint32_t i = bit >> 3, s = bit & 7;
+    const uint32_t v = (uint32_t(p[i]) << 16) | (uint32_t(p[i + 1]) << 8) | uint32_t(p[i + 2]);
+    return (v >> (8 - s)) & 0xFFFFu;
+}
+
+bool payload_has_sector(const uint8_t* p, uint32_t len, int sector)
+{
+    // Six words from a sync (two syncs, the info long's two halves twice), plus a byte to shift in.
+    for (uint32_t shift = 0; shift < 16; shift++) {
+        for (uint32_t bit = shift; (bit >> 3) + 13 <= len; bit += 16) {
+            if (word_at(p, bit) != 0x4489 || word_at(p, bit + 16) != 0x4489) {
+                continue;
+            }
+            const uint32_t odd = (word_at(p, bit + 32) << 16) | word_at(p, bit + 48);
+            const uint32_t even = (word_at(p, bit + 64) << 16) | word_at(p, bit + 80);
+            const uint32_t info = ((odd & 0x55555555u) << 1) | (even & 0x55555555u);
+            if (int((info >> 8) & 0xFFu) == sector) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void bp_hit(const PkcDiskDmaRecord& e)
+{
+    if (pkl_rev_quiet()) {
+        return; // a replay of history stops only at its position
+    }
+    g_bp_hit = true;
+    g_bp_event = e;
+    debug_remote_interrupt(); // the stop check, at the next instruction boundary
+}
+
 } // namespace
+
+void pkl_disk_break_arm(int access, int cyl, int side, int sector, uint32_t lo, uint32_t hi)
+{
+    g_bp.access = access;
+    g_bp.cyl = cyl;
+    g_bp.side = side;
+    g_bp.sector = sector;
+    g_bp.lo = lo;
+    g_bp.hi = hi ? hi : 0xFFFFFFFFu;
+    g_bp.armed = access >= 0;
+    g_bp_hit = false;
+}
+
+bool pkl_disk_break_take(uint8_t* out, size_t cap)
+{
+    if (!g_bp_hit) {
+        return false;
+    }
+    g_bp_hit = false;
+    memset(out, 0, cap);
+    memcpy(out, &g_bp_event, std::min(cap, sizeof(g_bp_event)));
+    return true;
+}
 
 void pkl_disk_trigger(uint32_t pc, bool copper)
 {
@@ -124,6 +225,9 @@ void peekaboo_hook_disk_dma_start(int dr)
     e.adkcon = adkcon;
     e.mfmpos = uint16_t(mfmpos);
     g_pending_valid = true;
+    if (g_bp.sector < 0 && bp_match_arm(e)) {
+        bp_hit(e);
+    }
 }
 
 void peekaboo_hook_disk_dma_end(unsigned int dskpt, int aborted)
@@ -133,6 +237,13 @@ void peekaboo_hook_disk_dma_end(unsigned int dskpt, int aborted)
     }
     g_pending_valid = false;
     PkcDiskDmaRecord& e = g_pending;
+    // A read the DMA slots carry ends inside its last word's slot (DSKDATR), before DSKPT moves
+    // past that word and before it is stored (peekaboo_hook_disk_dma_word puts it in the payload):
+    // the record is the whole transfer, as PuAE's (core-api.md F58).
+    if (!aborted && e.direction == 2 && e.words &&
+        dskpt + 2 == e.dskpt_start + uint32_t(e.words) * 2u) {
+        dskpt += 2;
+    }
     e.end_cycle = cck_now();
     e.dskpt_end = dskpt;
     e.aborted = uint8_t(aborted ? 1 : 0);
@@ -152,6 +263,10 @@ void peekaboo_hook_disk_dma_end(unsigned int dskpt, int aborted)
         e.payload_offset = off;
         e.payload_length = bytes;
         g_arena_pos = off + bytes;
+    }
+    if (g_bp.sector >= 0 && bp_match_arm(e) &&
+        payload_has_sector(g_arena + e.payload_offset, e.payload_length, g_bp.sector)) {
+        bp_hit(e);
     }
     g_dma[g_dma_count % kDmaRing] = e;
     g_dma_count++;

@@ -64,6 +64,8 @@ struct Own
     PkcStopCond c{};
 };
 Own g_instructions, g_bootblock, g_exception, g_beam, g_copper;
+// DISK (disklog.cpp judges each transfer): stays armed, as PuAE's and EXCEPTION.
+Own g_disk;
 // ICOUNT (group 8): stop before the instruction at position c.count (rev.cpp), one-shot.
 Own g_icount;
 // run(UNTIL_ICOUNT): the same, as the run's own end (PKC_STOP_UNTIL).
@@ -833,6 +835,10 @@ bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
             stop = true;
         }
     }
+    if (g_disk.id && !q && pkl_disk_break_take(g_hit.disk_event, sizeof(g_hit.disk_event))) {
+        fire(g_disk, PKC_COND_DISK); // the transfer's record, PuAE's adm_get_disk_break_hit
+        stop = true;
+    }
     if (g_instructions.id && !q) {
         g_insn_executed++;
         const bool at = pc == g_instructions.c.addr;
@@ -1327,7 +1333,7 @@ uint64_t pkl_stop_cond_mask(void)
 {
     return bit(PKC_COND_PC) | bit(PKC_COND_MEMORY) | bit(PKC_COND_INSTRUCTIONS) |
            bit(PKC_COND_BOOTBLOCK) | bit(PKC_COND_EXCEPTION) | bit(PKC_COND_BEAM) |
-           bit(PKC_COND_COPPER) | bit(PKC_COND_ICOUNT);
+           bit(PKC_COND_COPPER) | bit(PKC_COND_ICOUNT) | bit(PKC_COND_DISK);
 }
 
 PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
@@ -1358,7 +1364,7 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
     if (c.flags & ~uint32_t(PKC_COND_ONE_SHOT)) {
         return pkl_fail(PKC_E_UNSUPPORTED, "stop_add: unsupported flags");
     }
-    const bool one_shot = c.kind != PKC_COND_EXCEPTION;
+    const bool one_shot = c.kind != PKC_COND_EXCEPTION && c.kind != PKC_COND_DISK;
     if (((c.flags & PKC_COND_ONE_SHOT) != 0) != one_shot) {
         return pkl_fail(PKC_E_UNSUPPORTED, one_shot ? "stop_add: a stop of this kind is one-shot"
                                                     : "stop_add: a stop of this kind stays armed");
@@ -1368,6 +1374,7 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
                : c.kind == PKC_COND_EXCEPTION  ? &g_exception
                : c.kind == PKC_COND_COPPER     ? &g_copper
                : c.kind == PKC_COND_ICOUNT     ? &g_icount
+               : c.kind == PKC_COND_DISK       ? &g_disk
                                                : &g_beam;
     if (own->id) {
         return pkl_fail(PKC_E_STATE, "stop_add: one condition of each kind");
@@ -1393,6 +1400,15 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
             return pkl_fail(PKC_E_STATE, "stop_add: no machine");
         }
         pkl_copper_step_arm(true); // the next instruction the copper completes
+        break;
+    case PKC_COND_DISK:
+        // PuAE's: event the access (0 any, 1 read, 2 write), vpos the cylinder, hpos the side,
+        // value the sector (each 0xFFFFFFFF any), addr..end the DMA window (end 0 any).
+        if (int32_t(c.event) < 0) {
+            return pkl_fail(PKC_E_ARGUMENT, "stop_add: no disk access");
+        }
+        pkl_disk_break_arm(int32_t(c.event), int32_t(c.vpos), int32_t(c.hpos), int32_t(c.value),
+                           c.addr, c.end);
         break;
     case PKC_COND_ICOUNT:
         // A position already passed stays armed, as PuAE's; the host disarms it as it fires.
@@ -1420,13 +1436,17 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
 
 PkcStatus pkl_stop_remove(uint32_t id, bool machine)
 {
-    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper, &g_icount}) {
+    for (Own* own :
+         {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper, &g_icount, &g_disk}) {
         if (own->id == id && id) {
             if (own == &g_beam && machine) {
                 peekaboo_debug_beam(1, -1, -1);
             }
             if (own == &g_copper) {
                 pkl_copper_step_arm(false);
+            }
+            if (own == &g_disk) {
+                pkl_disk_break_arm(-1, -1, -1, -1, 0, 0);
             }
             own->id = 0;
             return PKC_OK;
@@ -1465,7 +1485,8 @@ PkcStatus pkl_stop_list(uint32_t* ids, PkcStopCond* conds, size_t cap, size_t* c
         sync();
     }
     std::vector<std::pair<uint32_t, PkcStopCond>> all;
-    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper, &g_icount}) {
+    for (Own* own :
+         {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper, &g_icount, &g_disk}) {
         if (own->id) {
             PkcStopCond c = own->c;
             if (own == &g_instructions) {
@@ -1799,9 +1820,11 @@ void pkl_stops_forget(void)
     g_pending_pc_done = false;
     g_debug.clear();
     g_deferred.clear();
-    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper, &g_icount}) {
+    for (Own* own :
+         {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper, &g_icount, &g_disk}) {
         own->id = 0;
     }
+    pkl_disk_break_arm(-1, -1, -1, -1, 0, 0);
     g_until_on = g_until_hit = false;
     // A new machine's nodes are its own: quiet mode and the write log's node go with the old.
     g_quiet = false;

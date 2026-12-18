@@ -125,6 +125,9 @@ void pkl_audio_trace_clear(void);
 PkcStatus pkl_audio_filter(void* rec, size_t cap, size_t* needed);
 /* rtg.cpp: PKC_SNAP_RTG, the RTG board and its mode (PuAE's adm_get_rtg_state; F53). */
 PkcStatus pkl_rtg_state(void* rec, size_t cap, size_t* needed);
+/* disklog.cpp: the disk stop (PKC_COND_DISK, PuAE's 0690). access < 0 disarms; hi 0 = any. */
+void pkl_disk_break_arm(int access, int cyl, int side, int sector, uint32_t lo, uint32_t hi);
+bool pkl_disk_break_take(uint8_t* out, size_t cap); /* read and clear the hit's record */
 PkcStatus pkl_fault_disk_set(const void* data, size_t len);
 PkcStatus pkl_fault_get_block(bool disk, void* data, size_t cap, size_t* needed);
 uint64_t pkl_fault_rng(void);
