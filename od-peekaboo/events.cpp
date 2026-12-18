@@ -371,6 +371,11 @@ PkcStatus pkl_copper_state(void* rec, size_t cap, size_t* needed)
     return PKC_OK;
 }
 
+uint32_t pkl_blit_current_id(void)
+{
+    return g_blit_pending.blit_id; // the last D write can come after BBUSY clears: still its
+}
+
 void peekaboo_hook_blit_start(void)
 {
     if (!g_bltsize.set) {

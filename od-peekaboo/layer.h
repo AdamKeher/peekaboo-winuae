@@ -101,6 +101,15 @@ void pkl_blocks_get(uint32_t kind, PkcLineRange* range);
 /* Bartman's drawing (PKC_STREAM_DEBUG_DRAW, PuAE's 1520). */
 PkcStatus pkl_debug_draw_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
 void pkl_debug_draw_clear(void);
+/* The blitter visualisation (blitvis.cpp, part D2). */
+void pkl_blitvis_enable(bool on);
+void pkl_blitvis_clear(void);
+void pkl_blitvis_restored(void);
+void pkl_blitvis_frame_end(void);
+PkcStatus pkl_blitvis_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
+void pkl_blitvis_stats(PkcBlitterVisStats* out);
+uint32_t pkl_blit_current_id(void);   /* events.cpp: the blit whose words are being written */
+void pkl_frame_window(PkcFrame* out); /* api.cpp: the last picture's window */
 bool pkl_bartman_force_boot_rom(void);
 void pkl_bartman_set_force_boot_rom(bool on);
 PkcStatus pkl_bartman_resources(void* rec, size_t cap, size_t* needed);

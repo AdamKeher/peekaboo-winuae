@@ -67,10 +67,26 @@ void peekaboo_hook_blit_start(void);
 void peekaboo_hook_blit_end(void);
 extern int peekaboo_blit_data_on;
 void peekaboo_blit_word(unsigned int addr, unsigned int w);
+/* The blitter visualisation (od-peekaboo/blitvis.cpp, PKC_STREAM_BLIT_VIS, PuAE's 0970-0990):
+ * blit_write stamps the word, and custom.cpp's bitplane fetch (bpl_fetch, after the fetch's
+ * pointer is known: the plane, the address, the slot's colour clock, the fetch's bytes) takes a
+ * stamp and tags where the word shows. Inline and flag-tested. */
+extern int peekaboo_blitvis_on;
+void peekaboo_blitvis_stamp(unsigned int addr);
+void peekaboo_blitvis_fetch(int plane, unsigned int pt, int hpos, int bytes);
 static inline void peekaboo_hook_blit_write(unsigned int addr, unsigned int w)
 {
     if (peekaboo_blit_data_on) {
         peekaboo_blit_word(addr, w);
+    }
+    if (peekaboo_blitvis_on) {
+        peekaboo_blitvis_stamp(addr);
+    }
+}
+static inline void peekaboo_hook_bpl_fetch(int plane, unsigned int pt, int hpos, int bytes)
+{
+    if (peekaboo_blitvis_on) {
+        peekaboo_blitvis_fetch(plane, pt, hpos, bytes);
     }
 }
 /* The write blocks and the blitter's kill switch (od-peekaboo/blocks.cpp, PuAE's 1040 and 1050).

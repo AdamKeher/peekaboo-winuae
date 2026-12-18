@@ -779,6 +779,7 @@ void gdb_server_restore_complete(bool restored)
 {
     if (restored) {
         pkl_state_restore_extras();
+        pkl_blitvis_restored(); // the stamps describe the memory before the load
     }
 }
 void gdb_server_monitor_complete(bool) {}

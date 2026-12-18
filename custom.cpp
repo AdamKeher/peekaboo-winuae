@@ -12249,6 +12249,9 @@ static void handle_rga_out(void)
 
 			int num = r->bpldat & 7;
 			uaecptr pt = r->pv;
+#ifdef PEEKABOO_CORE
+			PEEKABOO_HOOK(bpl_fetch, num, pt, hp, fetchmode_bytes);
+#endif
 
 #ifdef DEBUGGER
 			if (debug_dma) {

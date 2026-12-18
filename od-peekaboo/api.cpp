@@ -784,6 +784,8 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.action_mask |= bit(PKC_ACTION_CLEAR_DEBUG_RESOURCES);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_FORCE_BOOT_ROM;
     out.stream_mask |= bit(PKC_STREAM_DEBUG_DRAW); // part D (bartman.cpp)
+    out.stream_mask |= bit(PKC_STREAM_BLIT_VIS);   // part D2 (blitvis.cpp)
+    out.snapshot_mask |= bit(PKC_SNAP_BLITTER_VIS_STATS);
     out.stream_mask |= bit(PKC_STREAM_BPLPT) | bit(PKC_STREAM_SPRPT); // part E (events.cpp)
     out.snapshot_mask |= bit(PKC_SNAP_DMA_RECORD);                     // part E (dma.cpp)
     out.stream_mask |= bit(PKC_STREAM_CPU_WAIT);                       // part E (cpuwait.cpp)
@@ -2153,6 +2155,19 @@ PkcStatus api_get_snapshot(PkcCore* core, uint32_t kind, uint32_t index, void* r
         peekaboo_hostio_get_status(rec, full);
         return PKC_OK;
     }
+    case PKC_SNAP_BLITTER_VIS_STATS: {
+        if (needed) {
+            *needed = sizeof(PkcBlitterVisStats);
+        }
+        if (!rec || cap < sizeof(PkcBlitterVisStats)) {
+            return fail(PKC_E_BUFFER, "get_snapshot: the record is too small");
+        }
+        PkcBlitterVisStats out{};
+        out.size = sizeof(out);
+        pkl_blitvis_stats(&out);
+        memcpy(rec, &out, sizeof(out));
+        return PKC_OK;
+    }
     case PKC_SNAP_CLIPBOARD: {
         if (needed) {
             *needed = sizeof(PkcClipboardState);
@@ -2395,6 +2410,9 @@ PkcStatus api_stream_config(PkcCore* core, uint32_t kind, uint32_t index,
     case PKC_STREAM_CPU_WAIT:
         pkl_cpu_wait_enable((config->flags & PKC_STREAM_ENABLE) != 0);
         return PKC_OK;
+    case PKC_STREAM_BLIT_VIS: // on again empties the map, as PuAE's
+        pkl_blitvis_enable((config->flags & PKC_STREAM_ENABLE) != 0);
+        return PKC_OK;
     case PKC_STREAM_BLIT:
         // The blits are always logged; PKC_STREAM_BLIT_DATA captures the words each writes.
         pkl_blit_data_enable((config->flags & PKC_STREAM_BLIT_DATA) != 0);
@@ -2451,6 +2469,11 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_debug_draw_read(cursor, records, cap, info);
+    case PKC_STREAM_BLIT_VIS:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_blitvis_read(cursor, records, cap, info);
     case PKC_STREAM_GUEST_DEBUG:
     case PKC_STREAM_FRAME_TIMING:
         if (index != 0) {
@@ -2555,6 +2578,9 @@ PkcStatus api_stream_clear(PkcCore* core, uint32_t kind, uint32_t index)
         return PKC_OK;
     case PKC_STREAM_DEBUG_DRAW:
         pkl_debug_draw_clear();
+        return PKC_OK;
+    case PKC_STREAM_BLIT_VIS:
+        pkl_blitvis_clear();
         return PKC_OK;
     case PKC_STREAM_GUEST_DEBUG:
         pkl_guestdbg_clear();
@@ -3276,6 +3302,11 @@ void pkl_frame_present(const struct unix_video_frame* frame)
     g_frame.pitch = uint32_t(row);
 }
 
+void pkl_frame_window(PkcFrame* out)
+{
+    *out = g_frame;
+}
+
 void pkl_audio_write(const int16_t* samples, size_t frames, int channels)
 {
     std::lock_guard<std::mutex> lock(g_audio_mutex);
@@ -3350,6 +3381,9 @@ void peekaboo_hook_frame_end(void)
     pkl_pcmcia_frame_end();
     pkl_hostio_frame_end();
     bplcon1_frame_end();
+    if (peekaboo_blitvis_on) {
+        pkl_blitvis_frame_end(); // the frame's tagged pixels become its spans
+    }
     // Warp mode draws one frame in ten when the machine isn't cycle-exact (warpmode() in
     // inputdevice.cpp). The host needs every frame: the core is in warp only so that WinUAE
     // doesn't wait for real time.
