@@ -7490,7 +7490,7 @@ uae_u8 *restore_cpu_trace(uae_u8 *src)
 	cputrace.isp = restore_u32 ();
 	cputrace.sr = restore_u16 ();
 	cputrace.intmask = restore_u16 ();
-	cputrace.stopped = restore_u16 ();
+	cputrace.stopped = restore_u16 () & 1;
 	cputrace.state = restore_u16 ();
 	cputrace.cyclecounter = restore_u32 ();
 	cputrace.cyclecounter_pre = restore_u32 ();
@@ -10523,15 +10523,6 @@ void peekaboo_cpu_fake030(uae_u64 *crp, uae_u64 *srp, uae_u32 *tc, uae_u32 *tt0,
 {
 	*crp = fake_crp_030; *srp = fake_srp_030; *tc = fake_tc_030;
 	*tt0 = fake_tt0_030; *tt1 = fake_tt1_030; *mmusr = fake_mmusr_030;
-}
-#endif
-
-#ifdef PEEKABOO_CORE
-/* Peekaboo's accessor (od-peekaboo/api.cpp, F42): the restored trace's stopped word, which
-   save_cpu_trace writes as (cputrace.stopped ? 1 : 0) | (regs.stopped ? 2 : 0). */
-int *peekaboo_cpu_trace_stopped(void)
-{
-	return &cputrace.stopped;
 }
 #endif
 
