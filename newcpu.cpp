@@ -7145,8 +7145,11 @@ void m68k_dumpcache (bool dc)
 #define CPUMODE_HALT 1
 #define CPUMODE_HALT2 2
 
+static bool cpu_pipeline_restored; // the state carried the 68020/030 prefetch pipeline
+
 uae_u8 *restore_cpu (uae_u8 *src)
 {
+	cpu_pipeline_restored = false;
 	int flags, model;
 	uae_u32 l;
 
@@ -7234,6 +7237,7 @@ uae_u8 *restore_cpu (uae_u8 *src)
 						regs.prefetch020[i] = v >> 16;
 						regs.prefetch020_valid[i] = (v & 1) != 0;
 					}
+					cpu_pipeline_restored = true;
 				} else {
 					// old
 					uae_u32 v = restore_u32();
@@ -7274,6 +7278,7 @@ uae_u8 *restore_cpu (uae_u8 *src)
 					regs.prefetch020[i] = v >> 16;
 					regs.prefetch020_valid[i] = (v & 1) != 0;
 				}
+				cpu_pipeline_restored = true;
 			} else {
 				for (int i = 0; i < CPU_PIPELINE_MAX; i++) {
 					regs.prefetch020[i] = restore_u32 ();
@@ -7368,7 +7373,11 @@ uae_u8 *restore_cpu (uae_u8 *src)
 static void fill_prefetch_quick (void)
 {
 	if (currprefs.cpu_model >= 68020) {
-		fill_prefetch ();
+		// a state that carried the pipeline keeps it: a refill would run cycle-exact fetches on the
+		// restored chipset, and through the CPU tracer's playback
+		if (!cpu_pipeline_restored)
+			fill_prefetch ();
+		cpu_pipeline_restored = false;
 		return;
 	}
 	// old statefile compatibility, this needs to done,
