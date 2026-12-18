@@ -793,6 +793,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     // Group 8 (rev.cpp): the ring, quiet mode, the write log and its stream.
     out.knob_mask |= (uint64_t(1) << PKC_KNOB_REV_RING) | (uint64_t(1) << PKC_KNOB_REV_QUIET) |
                      (uint64_t(1) << PKC_KNOB_REV_WLOG);
+    out.knob_mask |= uint64_t(1) << PKC_KNOB_WATCH_EXT; // part C (stops.cpp)
     out.stream_mask |= bit(PKC_STREAM_REV_WRITES);
     out.snapshot_mask |= bit(PKC_SNAP_FAULT_LAST); // fault.cpp
     out.snapshot_mask |= bit(PKC_SNAP_COPPER);
@@ -2836,8 +2837,20 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
 PkcStatus api_knob_set_block(PkcCore*, uint32_t kind, uint32_t index, const void* data, size_t len)
 {
     if (kind != PKC_KNOB_PROTECT && kind != PKC_KNOB_FAULT_BUS && kind != PKC_KNOB_FAULT_DISK &&
-        kind != PKC_KNOB_REV_WLOG) {
+        kind != PKC_KNOB_REV_WLOG && kind != PKC_KNOB_WATCH_EXT) {
         return unsupported("knob_set_block (this kind)");
+    }
+    if (kind == PKC_KNOB_WATCH_EXT) {
+        // index = the watch slot; a PkcWatchExt (flags 0 clears it).
+        if (!data || len < sizeof(PkcWatchExt)) {
+            return fail(PKC_E_ARGUMENT, "knob_set_block: WATCH_EXT takes a PkcWatchExt");
+        }
+        if (!machine_built()) {
+            return fail(PKC_E_STATE, "knob_set_block: no machine");
+        }
+        PkcWatchExt x{};
+        memcpy(&x, data, sizeof(x));
+        return pkl_watch_ext_set(index, x);
     }
     if (index != 0) {
         return fail(PKC_E_ARGUMENT, "knob_set_block: no such index");

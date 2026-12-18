@@ -213,6 +213,8 @@ void pkl_rev_forget(void);
 /* stops.cpp: quiet mode's side (breakpoints and stopping watchpoints silent, saved and put back),
  * and the write log's memwatch node over [lo, hi) (on false: none). */
 void pkl_stops_quiet(bool on);
+/* PKC_KNOB_WATCH_EXT: a watch slot's conditions on each access (stops.cpp). */
+PkcStatus pkl_watch_ext_set(uint32_t slot, const PkcWatchExt& ext);
 PkcStatus pkl_wlog_node(bool on, uint32_t lo, uint32_t hi);
 /* stops.cpp: run(UNTIL_ICOUNT)'s position (on false: none), for api_run. */
 void pkl_stops_until_icount(bool on, uint64_t icount);

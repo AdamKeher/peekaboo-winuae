@@ -404,6 +404,51 @@ PkcStopCond foreign_watch(int i)
     return c;
 }
 
+// PKC_KNOB_WATCH_EXT (third run part C, PuAE's 1440): a watch slot's conditions on each access
+// it catches, judged in gdb_target_watch_hit(). WinUAE's node fields don't fit them: its value
+// compare masks by the range's length, mustchange is "changed", not "was this", and an exact
+// match (MW_REMOTE_EXACT) is the address and the size, not the width alone. Making the slot
+// again, removing it or a new machine clears it.
+struct WatchExt
+{
+    uint32_t flags = 0;
+    uint32_t value = 0, old_value = 0, value_mask = 0;
+    uint32_t addr_mask = 0, addr_compare = 0;
+    int width = 0;
+    bool stops = false; // a watch that stops (else it logs)
+};
+WatchExt g_ext[MEMWATCH_TOTAL];
+
+bool ext_match(const WatchExt& x, uaecptr addr, int size, uint32_t val, uint32_t oldval,
+               bool isoldval)
+{
+    const uint32_t width = size == 4 ? 0xffffffffu : (size == 2 ? 0xffffu : 0xffu);
+    if ((x.flags & PKC_WATCH_WIDTH) && size != x.width) {
+        return false;
+    }
+    if (x.flags & PKC_WATCH_ADDR_MASK) {
+        bool hit = false;
+        for (int b = 0; b < size && !hit; b++) {
+            hit = ((uint32_t(addr) + uint32_t(b)) & x.addr_mask) == (x.addr_compare & x.addr_mask);
+        }
+        if (!hit) {
+            return false;
+        }
+    }
+    if ((x.flags & PKC_WATCH_VALUE) &&
+        (val & width & x.value_mask) != (x.value & width & x.value_mask)) {
+        return false;
+    }
+    if (x.flags & PKC_WATCH_OLD) {
+        // Only memory that reads back has an old value: a write to a custom register or to
+        // unmapped space never matches one (PuAE's rule).
+        if (!isoldval || (oldval & width & x.value_mask) != (x.old_value & width & x.value_mask)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Re-reads the tables. An API-made condition whose node or slot the console has removed or
 // replaced goes (with a register node it chained, if that is still the one it wrote); a node or
 // slot the console made gets an id, the one it had while it stays as it is.
@@ -432,6 +477,7 @@ void sync(void)
                 kept.push_back(std::move(d));
                 continue;
             }
+            g_ext[c.slot] = WatchExt{};
         }
     }
     bool node_owned[BREAKPOINT_TOTAL] = {}, watch_owned[MEMWATCH_TOTAL] = {};
@@ -651,6 +697,7 @@ PkcStatus add_memory(PkcStopCond c, uint32_t* id)
         initialize_memwatch(0);
     }
     const uint32_t length = c.end - c.addr + 1;
+    g_ext[c.slot] = WatchExt{};
     memwatch_node& m = mwnodes[c.slot];
     m.addr = c.addr;
     m.size = int(length);
@@ -1207,8 +1254,21 @@ void pkl_memwatch_release(void)
 }
 
 void gdb_target_watch_hit(int slot, uaecptr addr, int size, int rwi, uae_u32 source, uae_u32,
-                          uae_u32 value, uae_u32, bool)
+                          uae_u32 value, uae_u32 oldval, bool isoldval)
 {
+    if (slot >= 0 && slot < MEMWATCH_TOTAL && g_ext[slot].flags && !g_quiet) {
+        const WatchExt& x = g_ext[slot];
+        const bool match = ext_match(x, addr, size, value, oldval, isoldval);
+        if (x.stops) {
+            // WinUAE reads the node's nobreak right after this call (`if (m->nobreak)
+            // continue;`): an access that doesn't match passes the watch by, and the next
+            // nodes are still looked at, as PuAE's `continue` does.
+            mwnodes[slot].nobreak = match ? 0 : 1;
+        }
+        if (!match) {
+            return;
+        }
+    }
     if (slot < 0 || slot >= MEMWATCH_TOTAL || !mwnodes[slot].nobreak) {
         return; // a watch that stops: gdb_target_stopped reads it
     }
@@ -1384,6 +1444,7 @@ PkcStatus pkl_stop_remove(uint32_t id, bool machine)
     const std::string sig = it->sig;
     g_debug.erase(it);
     if (c.kind == PKC_COND_MEMORY) {
+        g_ext[c.slot] = WatchExt{};
         mwnodes[c.slot].size = 0;
         memwatch_setup();
         pkl_memwatch_release();
@@ -1694,6 +1755,43 @@ void pkl_watch_log_clear(void)
 }
 
 // A new machine: nothing of the old one's stops is left.
+PkcStatus pkl_watch_ext_set(uint32_t slot, const PkcWatchExt& in)
+{
+    if (slot >= MEMWATCH_TOTAL) {
+        return pkl_fail(PKC_E_ARGUMENT, "knob_set_block: no such watch slot");
+    }
+    if ((in.flags & PKC_WATCH_WIDTH) && in.width != 1 && in.width != 2 && in.width != 4) {
+        return pkl_fail(PKC_E_ARGUMENT, "knob_set_block: a width is 1, 2 or 4");
+    }
+    if (in.flags & ~uint32_t(PKC_WATCH_VALUE | PKC_WATCH_OLD | PKC_WATCH_WIDTH |
+                             PKC_WATCH_ADDR_MASK)) {
+        return pkl_fail(PKC_E_UNSUPPORTED, "knob_set_block: an unknown PKC_WATCH_ flag");
+    }
+    sync();
+    // The watch a stop_add made in that slot: its node calls the hook (MW_REMOTE_LOG), and its
+    // flags say whether it stops. A console-made watch has no remote flag, so nothing here
+    // could judge it.
+    const auto it = std::find_if(g_debug.begin(), g_debug.end(), [slot](const Debug& d) {
+        return d.api && d.c.kind == PKC_COND_MEMORY && d.c.slot == slot;
+    });
+    if (it == g_debug.end()) {
+        return pkl_fail(PKC_E_ARGUMENT, "knob_set_block: no watch made by stop_add in that slot");
+    }
+    WatchExt& x = g_ext[slot];
+    x.flags = in.flags;
+    x.value = in.value;
+    x.old_value = in.old_value;
+    x.value_mask = in.value_mask;
+    x.addr_mask = in.addr_mask;
+    x.addr_compare = in.addr_compare;
+    x.width = int(in.width);
+    x.stops = !(it->c.flags & PKC_COND_LOG);
+    if (x.stops && !g_quiet) {
+        mwnodes[slot].nobreak = 0; // the watch stops until an access says otherwise
+    }
+    return PKC_OK;
+}
+
 void pkl_stops_forget(void)
 {
     g_pending_pc = -1;
@@ -1710,6 +1808,9 @@ void pkl_stops_forget(void)
         g_quiet_watch[i] = false;
     }
     g_wlog_slot = -1;
+    for (WatchExt& x : g_ext) {
+        x = WatchExt{};
+    }
     pkl_rev_forget();
     pkl_copper_step_arm(false);
     pkl_copper_release();
