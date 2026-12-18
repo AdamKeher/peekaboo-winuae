@@ -209,6 +209,9 @@ int uae_start_thread_fast(uae_thread_function f, void *arg, uae_thread_id *threa
 void uae_end_thread(uae_thread_id *thread)
 {
     if (thread) {
+        if (*thread) {
+            pthread_detach(*thread);
+        }
         *thread = 0;
     }
 }

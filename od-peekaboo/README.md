@@ -128,6 +128,7 @@ fix replaces went out in the same commit.
 | Files | Fix |
 | --- | --- |
 | `filesys.cpp`, `include/commpipe.h` | a filesystem unit's close frees its pipes and its reset semaphore: `close_filesys_unit()` calls `destroy_comm_pipe()` on both pipes before freeing them and destroys `reset_sync_sem`; `destroy_comm_pipe()` frees the pipe's buffer. Every reset with a directory unit leaked both pipes' semaphores and buffers and the semaphore (15 handles a reset here). Phase 3 B7, PuAE's 0940; 9 lines |
+| `od-unix/threading.cpp` | `uae_end_thread()` detaches the thread: a thread started with its id kept stayed joinable and was never joined, so each ended `filesys` unit thread kept its handle (3 a reset with a directory unit, after the fix above). Its callers have ended the thread first; `uae_wait_thread()`'s callers join and don't call it. Phase 3 B7; 3 lines |
 
 ## Behaviour the core imposes on the configuration
 
