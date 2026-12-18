@@ -157,6 +157,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/debugger.cpp"
     "${WINUAE_ROOT}/od-peekaboo/disklog.cpp"
     "${WINUAE_ROOT}/od-peekaboo/smc.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/rev.cpp"
     "${WINUAE_ROOT}/od-peekaboo/guestdbg.cpp"
     "${WINUAE_ROOT}/od-peekaboo/fault.cpp"
     "${WINUAE_ROOT}/od-peekaboo/paula.cpp"

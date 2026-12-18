@@ -154,6 +154,9 @@ std::vector<uint8_t> g_restore_audio;       // Paula's block at the save
 std::atomic<bool> g_capture_armed{false};
 std::vector<uint8_t> g_capture;             // the newest capture, padded to state_size
 PkcFrameStart g_frame_start{};              // line 0's cycle; the capture's seq (0: none yet)
+// Group 8: a capture was taken at this frame start, and its position (the count where its load
+// lands, the frame end that follows it) is taken at that frame end.
+bool g_frame_start_icount_pending = false;
 uint16_t g_fs_custom[2][256] = {};          // the custom registers at the newest frame start, [1]
 int g_fs_custom_seen = 0;                   // the one before; how many of the two exist
 uint64_t g_capture_seq = 0;
@@ -563,7 +566,7 @@ void park(uint32_t reason)
     g_stop.hpos = current_hpos();
     g_stop.pc = m68k_getpc();
     g_stop.cycle = uint64_t(get_cycles() / CYCLE_UNIT);
-    g_stop.icount = 0;
+    g_stop.icount = pkl_rev_icount();
 
     // F21: a plain .uae line WinUAE didn't take is logged once, by name (WinUAE's own key set
     // changes between releases, so it isn't refused).
@@ -719,7 +722,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     PkcCaps out{};
     out.size = sizeof(PkcCaps);
     out.until_mask = (1u << PKC_UNTIL_FRAME_END) | (1u << PKC_UNTIL_FRAMES) |
-                     (1u << PKC_UNTIL_STOP_ONLY);
+                     (1u << PKC_UNTIL_STOP_ONLY) | (1u << PKC_UNTIL_ICOUNT);
     out.input_mask = (1u << PKC_INPUT_KEY) | (1u << PKC_INPUT_MOUSE) | (1u << PKC_INPUT_JOYSTICK) |
                      (1u << PKC_INPUT_ANALOG) | (1u << PKC_INPUT_LIGHTPEN);
     // The custom registers (read and written) and the CIAs (written; read through PKC_SNAP_CIA).
@@ -739,6 +742,9 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     // always goes on over the instruction it stopped at (PKC_RUN_STEP_OVER is how it is anyway).
     out.cond_mask = pkl_stop_cond_mask();
     out.flags |= PKC_CAP_STEP_OVER;
+    // Group 8 (rev.cpp): the four rev_* calls, the ICOUNT stop, the ring, quiet mode and the write
+    // log. On a machine whose CPU loop doesn't count (68020 and later, for now) each refuses.
+    out.flags |= PKC_CAP_REVERSE;
     out.snapshot_mask |= bit(PKC_SNAP_STOP_HIT);
     out.stream_mask |= bit(PKC_STREAM_CPU_TRACE) | bit(PKC_STREAM_MEMWATCH);
     out.action_mask |= bit(PKC_ACTION_CANCEL_TRACE);
@@ -784,6 +790,10 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.snapshot_mask |= bit(PKC_SNAP_GUEST_DEBUG_NAME) | bit(PKC_SNAP_FRAME_TIMING_SITES);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_GUEST_DEBUG_ARG;
     out.knob_mask |= (uint64_t(1) << PKC_KNOB_FAULT_BUS) | (uint64_t(1) << PKC_KNOB_FAULT_DISK);
+    // Group 8 (rev.cpp): the ring, quiet mode, the write log and its stream.
+    out.knob_mask |= (uint64_t(1) << PKC_KNOB_REV_RING) | (uint64_t(1) << PKC_KNOB_REV_QUIET) |
+                     (uint64_t(1) << PKC_KNOB_REV_WLOG);
+    out.stream_mask |= bit(PKC_STREAM_REV_WRITES);
     out.snapshot_mask |= bit(PKC_SNAP_FAULT_LAST); // fault.cpp
     out.snapshot_mask |= bit(PKC_SNAP_COPPER);
     out.flags |= PKC_CAP_BLIT_DATA;
@@ -1101,9 +1111,17 @@ PkcStatus api_run(PkcCore* core, const PkcRunRequest* request, PkcStop* stop)
     case PKC_UNTIL_STOP_ONLY:
         g_target_frame = UINT64_MAX;
         break;
+    case PKC_UNTIL_ICOUNT:
+        // Before the instruction at that position (rev.cpp); the run checks each instruction.
+        if (request->count <= pkl_rev_icount()) {
+            return fail(PKC_E_ARGUMENT, "run: ICOUNT is a position ahead of the machine");
+        }
+        g_target_frame = UINT64_MAX;
+        break;
     default:
         return fail(PKC_E_UNSUPPORTED, "run: this `until` isn't implemented yet");
     }
+    pkl_stops_until_icount(request->until == PKC_UNTIL_ICOUNT, request->count);
     g_until = request->until;
     // This run's stop record starts empty (PKC_RUN_STEP_OVER needs nothing: a debugger stop
     // parks inside debug(), and the instruction it stopped at runs when the machine goes on).
@@ -2434,6 +2452,11 @@ PkcStatus api_stream_read(PkcCore* core, uint32_t kind, uint32_t index, uint64_t
             return fail(PKC_E_ARGUMENT, "stream_read: no such index");
         }
         return pkl_watch_log_read(cursor, records, cap, info);
+    case PKC_STREAM_REV_WRITES:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "stream_read: no such index");
+        }
+        return pkl_rev_wlog_read(cursor, records, cap, info);
     case PKC_STREAM_CPU_WAIT:
         // No records: the data is PKC_SNAP_CPU_WAIT_FRAME, and `extra` the state.
         if (index != 0) {
@@ -2681,6 +2704,17 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
         }
         pkl_dma_set(value);
         return PKC_OK;
+    case PKC_KNOB_REV_RING: // group 8 (rev.cpp): the PC ring, 2M positions, off by default
+    case PKC_KNOB_REV_QUIET: // while the host replays history: no stops but the position's
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        if (kind == PKC_KNOB_REV_RING) {
+            pkl_rev_set_ring(value != 0);
+        } else {
+            pkl_rev_set_quiet(value != 0);
+        }
+        return PKC_OK;
     case PKC_KNOB_GUEST_DEBUG_ARG: // index = the argument register (guestdbg.cpp)
         return pkl_guestdbg_set_arg(index, uint32_t(value));
     case PKC_KNOB_FORCE_BOOT_ROM:
@@ -2777,6 +2811,13 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
         }
         *value = pkl_dma_get();
         return PKC_OK;
+    case PKC_KNOB_REV_RING:
+    case PKC_KNOB_REV_QUIET:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_get: no such index");
+        }
+        *value = (kind == PKC_KNOB_REV_RING ? pkl_rev_ring_on() : pkl_rev_quiet()) ? 1 : 0;
+        return PKC_OK;
     case PKC_KNOB_GUEST_DEBUG_ARG:
         return pkl_guestdbg_get_arg(index, value);
     case PKC_KNOB_PROTECT: // how many locks the table holds
@@ -2794,7 +2835,8 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
 }
 PkcStatus api_knob_set_block(PkcCore*, uint32_t kind, uint32_t index, const void* data, size_t len)
 {
-    if (kind != PKC_KNOB_PROTECT && kind != PKC_KNOB_FAULT_BUS && kind != PKC_KNOB_FAULT_DISK) {
+    if (kind != PKC_KNOB_PROTECT && kind != PKC_KNOB_FAULT_BUS && kind != PKC_KNOB_FAULT_DISK &&
+        kind != PKC_KNOB_REV_WLOG) {
         return unsupported("knob_set_block (this kind)");
     }
     if (index != 0) {
@@ -2811,6 +2853,15 @@ PkcStatus api_knob_set_block(PkcCore*, uint32_t kind, uint32_t index, const void
     }
     if (kind == PKC_KNOB_FAULT_DISK) {
         return pkl_fault_disk_set(data, len);
+    }
+    if (kind == PKC_KNOB_REV_WLOG) {
+        // A PkcAddrRange: a new window starts the log empty; hi <= lo turns it off.
+        PkcAddrRange range{};
+        if (len < offsetof(PkcAddrRange, hi) + sizeof(uint32_t)) {
+            return fail(PKC_E_ARGUMENT, "knob_set_block: REV_WLOG takes a PkcAddrRange");
+        }
+        memcpy(&range, data, std::min(len, sizeof(range)));
+        return pkl_rev_set_wlog(range.lo, range.hi);
     }
     return pkl_protect_set(data, len);
 }
@@ -2832,10 +2883,69 @@ PkcStatus api_knob_get_block(PkcCore*, uint32_t kind, uint32_t index, void* data
     }
     return pkl_fault_get_block(kind == PKC_KNOB_FAULT_DISK, data, cap, needed);
 }
-PkcStatus api_rev_get_icount(PkcCore*, uint64_t*) { return unsupported("rev_get_icount"); }
-PkcStatus api_rev_set_icount(PkcCore*, uint64_t) { return unsupported("rev_set_icount"); }
-PkcStatus api_rev_ring_pc(PkcCore*, uint64_t, uint32_t*) { return unsupported("rev_ring_pc"); }
-PkcStatus api_rev_ring_find(PkcCore*, uint64_t, uint64_t, const uint32_t*, size_t, uint64_t*) { return unsupported("rev_ring_find"); }
+// Group 8: a position is the instructions the CPU has run (rev.cpp). The host's thread, while it
+// owns the machine.
+PkcStatus api_rev_get_icount(PkcCore* core, uint64_t* icount)
+{
+    if (PkcStatus s = check(core, "rev_get_icount"); s != PKC_OK) {
+        return s;
+    }
+    if (!icount) {
+        return fail(PKC_E_ARGUMENT, "rev_get_icount: no icount");
+    }
+    if (!machine_built()) {
+        return fail(PKC_E_STATE, "rev_get_icount: no machine");
+    }
+    if (!pkl_rev_supported()) {
+        return unsupported("rev_get_icount (reverse execution on this CPU)");
+    }
+    *icount = pkl_rev_icount();
+    return PKC_OK;
+}
+
+PkcStatus api_rev_set_icount(PkcCore* core, uint64_t icount)
+{
+    if (PkcStatus s = check(core, "rev_set_icount"); s != PKC_OK) {
+        return s;
+    }
+    if (!machine_built()) {
+        return fail(PKC_E_STATE, "rev_set_icount: no machine");
+    }
+    if (!pkl_rev_supported()) {
+        return unsupported("rev_set_icount (reverse execution on this CPU)");
+    }
+    pkl_rev_set_icount(icount);
+    return PKC_OK;
+}
+
+PkcStatus api_rev_ring_pc(PkcCore* core, uint64_t position, uint32_t* pc)
+{
+    if (PkcStatus s = check(core, "rev_ring_pc"); s != PKC_OK) {
+        return s;
+    }
+    if (!pc) {
+        return fail(PKC_E_ARGUMENT, "rev_ring_pc: no pc");
+    }
+    if (!pkl_rev_ring_pc(position, pc)) {
+        return fail(PKC_E_NOT_FOUND, "rev_ring_pc: the ring doesn't hold that position");
+    }
+    return PKC_OK;
+}
+
+PkcStatus api_rev_ring_find(PkcCore* core, uint64_t from, uint64_t low, const uint32_t* pcs,
+                            size_t count, uint64_t* found)
+{
+    if (PkcStatus s = check(core, "rev_ring_find"); s != PKC_OK) {
+        return s;
+    }
+    if (!found || (count && !pcs)) {
+        return fail(PKC_E_ARGUMENT, "rev_ring_find: no found or pcs");
+    }
+    if (!pkl_rev_ring_find(from, low, pcs, count, found)) {
+        return fail(PKC_E_NOT_FOUND, "rev_ring_find: none of those PCs in the ring");
+    }
+    return PKC_OK;
+}
 PkcStatus api_action(PkcCore* core, uint32_t kind, const void*, size_t)
 {
     if (PkcStatus s = check(core, "action"); s != PKC_OK) {
@@ -3167,6 +3277,12 @@ void peekaboo_hook_serial_out(int c)
 
 void peekaboo_hook_frame_end(void)
 {
+    pkl_rev_frame_end(); // the position's base moves up, so the 32-bit counters never wrap
+    if (g_frame_start_icount_pending) {
+        // The capture at this frame's start loads to here (F31): its position.
+        g_frame_start_icount_pending = false;
+        g_frame_start.icount = pkl_rev_icount();
+    }
     g_frames++;
     g_stop.frame_ended = 1;
     pkl_stops_frame_end();
@@ -3250,6 +3366,7 @@ void peekaboo_hook_frame_start(void)
     }
     g_frame_start.icount = 0;
     g_frame_start.seq = ++g_capture_seq;
+    g_frame_start_icount_pending = true;
 }
 
 // A savestate is in and the CPU hasn't started on it (m68k_go's reset path). A load hands the
@@ -3284,6 +3401,7 @@ void peekaboo_hook_state_restored(void)
     g_capture.clear();
     g_frame_start.icount = 0;
     g_frame_start.seq = 0;
+    g_frame_start_icount_pending = false;
     pkl_media_forget();
     {
         std::lock_guard<std::mutex> lock(g_audio_mutex);

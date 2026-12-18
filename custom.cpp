@@ -13149,4 +13149,24 @@ int peekaboo_custom_peek(uae_u32 offset, uae_u16 *out)
 	*out = v;
 	return 1;
 }
+
+/* Peekaboo's accessors (od-peekaboo/state.cpp, core-api.md F50): what a restore keeps from the
+   machine before the load, because the state leaves it out. cia_hsync, the countdown to the
+   next CIA-A TOD tick (custom_reset clears it only outside a restore). An RGA slot's bltadd,
+   in pipeline order as save_custom_slots() writes the slots: a blit cycle in flight, the step
+   its pointer takes; the set also clears the slot's conflict2, which isn't saved either. */
+int *peekaboo_cia_hsync(void)
+{
+	return &cia_hsync;
+}
+int peekaboo_custom_rga_bltadd(int slot)
+{
+	return rga_pipe[(slot + rga_slot_first_offset) & 3].bltadd;
+}
+void peekaboo_custom_rga_set_bltadd(int slot, int add)
+{
+	struct rgabuf *r = &rga_pipe[(slot + rga_slot_first_offset) & 3];
+	r->bltadd = (uae_s16)add;
+	r->conflict2 = NULL;
+}
 #endif

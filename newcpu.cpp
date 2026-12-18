@@ -5030,6 +5030,9 @@ static void m68k_run_1 (void)
 				}
 #endif
 				r->instruction_pc = m68k_getpc ();
+#ifdef PEEKABOO_CORE
+				PEEKABOO_HOOK(cpu_insn, r->instruction_pc, r->stopped);
+#endif
 				cpu_cycles = (*cpufunctbl[r->opcode])(r->opcode) & 0xffff;
 				if (!regs.loop_mode)
 					regs.ird = regs.opcode;
@@ -5149,6 +5152,9 @@ static void m68k_run_1_ce (void)
 #endif
 
 				r->instruction_pc = m68k_getpc ();
+#ifdef PEEKABOO_CORE
+				PEEKABOO_HOOK(cpu_insn, r->instruction_pc, r->stopped);
+#endif
 #ifdef DEBUGGER
 				if (debug_dma) {
 					record_dma_event_data(DMA_EVENT_CPUINS, r->opcode);
@@ -8194,6 +8200,9 @@ void do_cycles_stop(int c)
 
 void m68k_setstopped(int stoptype)
 {
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(cpu_stop, regs.stopped);
+#endif
 	m68k_set_stop(stoptype);
 }
 

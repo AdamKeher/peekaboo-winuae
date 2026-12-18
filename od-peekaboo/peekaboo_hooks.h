@@ -184,6 +184,25 @@ static inline void peekaboo_hook_cpu_wait_write(void)
 {
     peekaboo_cw_kind = 3;
 }
+/* newcpu.cpp, m68k_setstopped(): a STOP or LPSTOP has run; `stopped` is regs.stopped before it,
+ * set when the CPU was waiting already, so this was one of STOP's idle re-dispatches, which
+ * reverse execution's positions leave out (od-peekaboo/rev.cpp). Inline, no test. */
+extern unsigned int peekaboo_rev_spins;
+static inline void peekaboo_hook_cpu_stop(int stopped)
+{
+    peekaboo_rev_spins += stopped != 0;
+}
+/* newcpu.cpp, m68k_run_1 and m68k_run_1_ce: an instruction is about to run at `pc` (not one of
+ * STOP's re-dispatches): with PKC_KNOB_REV_RING on, the PC goes in the ring at its position
+ * (od-peekaboo/rev.cpp, PuAE's 1530). Inline, flag-tested. */
+extern int peekaboo_rev_ring_on;
+void peekaboo_rev_ring_put(unsigned int pc);
+static inline void peekaboo_hook_cpu_insn(unsigned int pc, int stopped)
+{
+    if (peekaboo_rev_ring_on && !stopped) {
+        peekaboo_rev_ring_put(pc);
+    }
+}
 #endif
 
 #define PEEKABOO_HOOK(name, ...) peekaboo_hook_##name(__VA_ARGS__)

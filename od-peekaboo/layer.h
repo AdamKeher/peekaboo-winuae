@@ -194,6 +194,28 @@ PkcStatus pkl_trace_read(uint32_t index, uint64_t* cursor, void* records, size_t
 PkcStatus pkl_watch_log_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
 void pkl_watch_log_clear(void);
 void pkl_stops_forget(void);
+/* rev.cpp: reverse execution's positions (group 8). The emulator thread, or the host while it
+ * owns the machine. */
+uint64_t pkl_rev_icount(void);
+void pkl_rev_set_icount(uint64_t icount);
+void pkl_rev_frame_end(void);
+bool pkl_rev_supported(void);
+void pkl_rev_set_ring(bool on);
+bool pkl_rev_ring_on(void);
+bool pkl_rev_ring_pc(uint64_t pos, uint32_t* pc);
+bool pkl_rev_ring_find(uint64_t from, uint64_t lo, const uint32_t* pcs, size_t n, uint64_t* found);
+void pkl_rev_set_quiet(bool on);
+bool pkl_rev_quiet(void);
+PkcStatus pkl_rev_set_wlog(uint32_t lo, uint32_t hi);
+void pkl_rev_wlog_note(uint32_t addr, int size, uint32_t value, uint32_t source);
+PkcStatus pkl_rev_wlog_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
+void pkl_rev_forget(void);
+/* stops.cpp: quiet mode's side (breakpoints and stopping watchpoints silent, saved and put back),
+ * and the write log's memwatch node over [lo, hi) (on false: none). */
+void pkl_stops_quiet(bool on);
+PkcStatus pkl_wlog_node(bool on, uint32_t lo, uint32_t hi);
+/* stops.cpp: run(UNTIL_ICOUNT)'s position (on false: none), for api_run. */
+void pkl_stops_until_icount(bool on, uint64_t icount);
 /* api.cpp, for stops.cpp (emulator thread): hand the machine to the host at a debugger stop. */
 void pkl_park_stop(uint32_t reason, uint32_t condition, uint32_t cond_kind, uint32_t fired,
                    uint32_t debug_break);
@@ -261,6 +283,13 @@ void pkl_state_write_header(void* buffer, size_t stream, uint64_t frames, size_t
                             int start_hpos);
 bool pkl_state_read_header(const void* buffer, size_t size, size_t* stream, uint64_t* frames,
                            size_t* audio_bytes, int* start_hpos, std::string& error);
+/* What the state read last carries past WinUAE's (F50), put back once the restore has read the
+   chipset (gdb_server_restore_complete, before custom_prepare). */
+void pkl_state_restore_extras(void);
+/* custom.cpp's accessors (PEEKABOO_CORE) for them. */
+int* peekaboo_cia_hsync(void);
+int peekaboo_custom_rga_bltadd(int slot);
+void peekaboo_custom_rga_set_bltadd(int slot, int add);
 
 /* picture.cpp: the picture as PuAE hands it over (crop, centring, the auto resolutions), from
  * the peekaboo.picture.* keys. pkl_picture_frame() runs once a frame, as the frame is shown, and

@@ -64,6 +64,11 @@ struct Own
     PkcStopCond c{};
 };
 Own g_instructions, g_bootblock, g_exception, g_beam, g_copper;
+// ICOUNT (group 8): stop before the instruction at position c.count (rev.cpp), one-shot.
+Own g_icount;
+// run(UNTIL_ICOUNT): the same, as the run's own end (PKC_STOP_UNTIL).
+bool g_until_on = false, g_until_hit = false;
+uint64_t g_until_icount = 0;
 uint32_t g_next_id = 1;
 
 uint32_t g_insn_executed = 0;  // INSTRUCTIONS: checked so far
@@ -117,6 +122,15 @@ uint32_t g_protect_count = 0;
 bool g_smc_slot[MEMWATCH_TOTAL] = {};
 // PKC_KNOB_FAULT_BUS's rules (fault.cpp): the rule + 1 a memwatch slot holds, 0 none.
 int g_fault_rule1[MEMWATCH_TOTAL] = {};
+// PKC_KNOB_REV_WLOG's node (rev.cpp), -1 none.
+int g_wlog_slot = -1;
+// PKC_KNOB_REV_QUIET: what quiet mode took from the breakpoints and the stopping watchpoints, put
+// back when it ends.
+bool g_quiet = false;
+int g_quiet_bp[BREAKPOINT_TOTAL] = {};
+bool g_quiet_watch[MEMWATCH_TOTAL] = {}; // made log-only for quiet mode
+bool g_quiet_nobreak[MEMWATCH_TOTAL] = {};
+int g_quiet_remote[MEMWATCH_TOTAL] = {};
 std::deque<PkcMemwatchRecord> g_watch_log;
 uint64_t g_watch_next = 0; // records drained so far
 uint32_t g_watch_dropped = 0;
@@ -135,7 +149,7 @@ bool g_pending_pc_done = false;  // written: the next frame end drops the check 
 bool need_check(void)
 {
     return g_trace_on || g_instructions.id || g_bootblock.id || g_fx || g_fu || g_pending_pc >= 0 ||
-           pkl_smc_on();
+           pkl_smc_on() || g_icount.id || g_until_on;
 }
 
 void fire(Own& own, uint32_t kind)
@@ -713,7 +727,13 @@ void gdb_server_guest_output(const char* text, bool)
 void gdb_server_close() {}
 void gdb_server_reset() {}
 void gdb_server_begin_restore() {}
-void gdb_server_restore_complete(bool) {}
+// After restore_state() and custom_reset(), before custom_prepare() runs the line from them.
+void gdb_server_restore_complete(bool restored)
+{
+    if (restored) {
+        pkl_state_restore_extras();
+    }
+}
 void gdb_server_monitor_complete(bool) {}
 
 bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
@@ -728,11 +748,16 @@ bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
         g_pending_pc = -1;
         g_pending_pc_done = g_pending_pc_trace;
     }
-    if (g_trace_on) {
+    // Quiet mode (a replay of history): only the position stops, and nothing is recorded twice.
+    const bool q = g_quiet;
+    if (g_trace_on && !q) {
         trace_record(pc);
     }
-    if (pkl_smc_on()) {
+    if (pkl_smc_on() && !q) {
         pkl_smc_exec(pc);
+    }
+    if (q) {
+        g_exception_pending = -1;
     }
     if (g_exception_pending >= 0 && g_exception.id) {
         g_hit.vector = uint32_t(g_exception_pending);
@@ -740,13 +765,13 @@ bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
         stop = true;
     }
     g_exception_pending = -1;
-    if (g_beam.id && !peekaboo_debug_beam(0, 0, 0)) {
+    if (g_beam.id && !q && !peekaboo_debug_beam(0, 0, 0)) {
         g_hit.vpos = pkl_beam_line();
         g_hit.hpos = uint32_t(current_hpos());
         fire(g_beam, PKC_COND_BEAM);
         stop = true;
     }
-    if (g_copper.id) {
+    if (g_copper.id && !q) {
         uint32_t ip = 0, v = 0, h = 0;
         uint16_t ir0 = 0, ir1 = 0;
         if (pkl_copper_step_take(&ip, &ir0, &ir1, &v, &h)) {
@@ -760,7 +785,7 @@ bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
             stop = true;
         }
     }
-    if (g_instructions.id) {
+    if (g_instructions.id && !q) {
         g_insn_executed++;
         const bool at = pc == g_instructions.c.addr;
         if (at || g_insn_executed >= g_instructions.c.count) {
@@ -771,13 +796,30 @@ bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
             stop = true;
         }
     }
-    if (g_bootblock.id && bootblock_entered(pc)) {
+    if ((g_icount.id || g_until_on) && !regs.stopped) {
+        // Before the instruction at the position: debug() checks after one instruction is done
+        // and counted, before the next is taken (PuAE's 1530 checks at the same point). A CPU
+        // waiting in STOP stays at its position; the handler that ends the wait is the next.
+        const uint64_t now = pkl_rev_icount();
+        if (g_icount.id && now == g_icount.c.count) {
+            g_hit.pc = pc;
+            g_hit.value = uint32_t(g_icount.c.count);
+            fire(g_icount, PKC_COND_ICOUNT);
+            stop = true;
+        }
+        if (g_until_on && now == g_until_icount) {
+            g_until_on = false;
+            g_until_hit = true;
+            stop = true;
+        }
+    }
+    if (g_bootblock.id && !q && bootblock_entered(pc)) {
         g_hit.entry = pc;
         fire(g_bootblock, PKC_COND_BOOTBLOCK);
         stop = true;
     }
     for (const Debug& d : g_debug) {
-        if (d.mem && pc == d.c.addr && bpnodes[d.c.slot].enabled > 0 &&
+        if (d.mem && !q && pc == d.c.addr && bpnodes[d.c.slot].enabled > 0 &&
             bpnodes[d.c.slot].cnt <= 0) {
             const uae_u32 v = d.mem_size == 1   ? get_byte_debug(d.mem_addr)
                               : d.mem_size == 2 ? get_word_debug(d.mem_addr)
@@ -787,11 +829,13 @@ bool gdb_target_check_stop(uaecptr pc, char* reason, size_t size)
             }
         }
     }
-    if (g_fx && (pc < g_fx_lo || pc >= g_fx_hi)) {
+    if (g_fx && !q && (pc < g_fx_lo || pc >= g_fx_hi)) {
         g_console_stop = true;
         stop = true;
     }
-    if (g_fu == 1) {
+    if (q) {
+        // fu waits through a replay.
+    } else if (g_fu == 1) {
         const uae_u16 op = get_word_debug(pc);
         if ((op == 0x4e75 || op == 0x4e74 || op == 0x4e77 || op == 0x4e73) &&
             (regs.s ? 1 : 0) == g_fu_s && m68k_areg(regs, 7) >= g_fu_sp) {
@@ -841,6 +885,13 @@ bool gdb_server_stop(const char*)
     if (pkl_quit_requested() || pkl_restore_pending()) {
         return false;
     }
+    if (g_until_hit && !g_fired) {
+        // run(UNTIL_ICOUNT) reached its position: the run's end, not a debugger stop.
+        g_until_hit = false;
+        pkl_park_stop(PKC_STOP_UNTIL, 0, 0, 0, 0);
+        return true;
+    }
+    g_until_hit = false;
     // INSTRUCTIONS alone is the API's; anything else stopped the core's debugger (PuAE's rule).
     const bool debug_break = (g_fired & ~(1u << PKC_COND_INSTRUCTIONS)) != 0 || g_fired == 0;
     pkl_park_stop(g_fired ? PKC_STOP_CONDITION : PKC_STOP_DEBUGGER, g_condition, g_cond_kind,
@@ -850,6 +901,9 @@ bool gdb_server_stop(const char*)
 
 void gdb_target_exception(int nr)
 {
+    if (g_quiet) {
+        return;
+    }
     if (g_exception.id && nr >= 0 && nr < 64 && (g_exception.c.vectors >> nr) & 1) {
         // Stop before the handler's first instruction, as WinUAE's own exception break does.
         g_exception_pending = nr;
@@ -1053,6 +1107,90 @@ void pkl_stops_rearm(void)
     g_rearm = true;
 }
 
+// Quiet mode, on: every breakpoint node off, and every watch node that would stop made log-only
+// (memwatch_func then calls gdb_target_watch_hit, which drops it), each put back as it was when
+// quiet mode ends. Protection's frozen nodes and the fault rules' keep working: they change what
+// the machine does, so a replay needs them as the run it replays had them.
+void pkl_stops_quiet(bool on)
+{
+    if (on == g_quiet) {
+        return;
+    }
+    g_quiet = on;
+    for (int i = 0; i < BREAKPOINT_TOTAL; i++) {
+        if (on) {
+            g_quiet_bp[i] = bpnodes[i].enabled;
+            bpnodes[i].enabled = 0;
+        } else {
+            bpnodes[i].enabled = g_quiet_bp[i];
+        }
+    }
+    for (int i = 0; i < MEMWATCH_TOTAL; i++) {
+        memwatch_node& m = mwnodes[i];
+        if (on) {
+            g_quiet_watch[i] = m.size > 0 && !m.frozen && !m.nobreak;
+            if (g_quiet_watch[i]) {
+                g_quiet_nobreak[i] = m.nobreak;
+                g_quiet_remote[i] = m.remote;
+                m.nobreak = 1;
+                m.remote |= MW_REMOTE_LOG;
+            }
+        } else if (g_quiet_watch[i]) {
+            m.nobreak = g_quiet_nobreak[i];
+            m.remote = g_quiet_remote[i];
+            g_quiet_watch[i] = false;
+        }
+    }
+    g_exception_pending = -1;
+}
+
+// The write log's window (rev.cpp): a remote log-only memwatch node over [lo, hi), the writes of
+// the CPU, the blitter and disk DMA, as the SMC detector's nodes.
+PkcStatus pkl_wlog_node(bool on, uint32_t lo, uint32_t hi)
+{
+    if (g_wlog_slot >= 0) {
+        mwnodes[g_wlog_slot].size = 0;
+        g_wlog_slot = -1;
+        if (!on) {
+            memwatch_setup();
+            pkl_memwatch_release();
+            return PKC_OK;
+        }
+    }
+    if (!on) {
+        return PKC_OK;
+    }
+    int slot = -1;
+    for (int i = MEMWATCH_TOTAL - 1; i >= 0; i--) {
+        if (mwnodes[i].size <= 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        memwatch_setup();
+        return pkl_fail(PKC_E_STATE, "knob_set_block: the write log needs a free watch slot "
+                                     "(WinUAE has 20, shared with the watchpoints)");
+    }
+    if (!memwatch_enabled) {
+        initialize_memwatch(0);
+    }
+    memwatch_node& m = mwnodes[slot];
+    memset(&m, 0, sizeof(m));
+    m.addr = lo;
+    m.size = int(hi - lo);
+    m.rwi = 2;
+    m.access_mask = MW_MASK_CPU_D_W | MW_MASK_BLITTER_D_N | MW_MASK_BLITTER_D_L |
+                    MW_MASK_BLITTER_D_F | MW_MASK_DISK;
+    m.reg = 0xffffffff;
+    m.pc = 0xffffffff;
+    m.nobreak = 1;
+    m.remote = MW_REMOTE_LOG;
+    g_wlog_slot = slot;
+    memwatch_setup();
+    return PKC_OK;
+}
+
 // Memwatch off once no watch node is left (the console's, the API's or the layer's own): while
 // it is on, every DMA word and copper MOVE calls into it, watched or not.
 void pkl_memwatch_release(void)
@@ -1077,6 +1215,13 @@ void gdb_target_watch_hit(int slot, uaecptr addr, int size, int rwi, uae_u32 sou
     if (g_fault_rule1[slot]) {
         pkl_fault_bus_hit(g_fault_rule1[slot] - 1, addr, size, rwi, value); // fault.cpp
         return;
+    }
+    if (slot == g_wlog_slot) {
+        pkl_rev_wlog_note(addr, size, value, source); // the write log records through quiet mode
+        return;
+    }
+    if (g_quiet) {
+        return; // the SMC detector and the watch log are silent while history replays
     }
     // F46: the cycle-exact blitter reports each D write twice, from record_dma_blit() and again
     // from blit_chipmem_agnus_wput(), on the same cycle; the first (with the fill and line masks)
@@ -1121,7 +1266,7 @@ uint64_t pkl_stop_cond_mask(void)
 {
     return bit(PKC_COND_PC) | bit(PKC_COND_MEMORY) | bit(PKC_COND_INSTRUCTIONS) |
            bit(PKC_COND_BOOTBLOCK) | bit(PKC_COND_EXCEPTION) | bit(PKC_COND_BEAM) |
-           bit(PKC_COND_COPPER);
+           bit(PKC_COND_COPPER) | bit(PKC_COND_ICOUNT);
 }
 
 PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
@@ -1161,6 +1306,7 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
                : c.kind == PKC_COND_BOOTBLOCK  ? &g_bootblock
                : c.kind == PKC_COND_EXCEPTION  ? &g_exception
                : c.kind == PKC_COND_COPPER     ? &g_copper
+               : c.kind == PKC_COND_ICOUNT     ? &g_icount
                                                : &g_beam;
     if (own->id) {
         return pkl_fail(PKC_E_STATE, "stop_add: one condition of each kind");
@@ -1187,6 +1333,12 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
         }
         pkl_copper_step_arm(true); // the next instruction the copper completes
         break;
+    case PKC_COND_ICOUNT:
+        // A position already passed stays armed, as PuAE's; the host disarms it as it fires.
+        if (machine && !pkl_rev_supported()) {
+            return pkl_fail(PKC_E_UNSUPPORTED, "stop_add: reverse execution on this CPU");
+        }
+        break;
     default: // PKC_COND_BEAM
         if (int32_t(c.vpos) < 0) {
             return pkl_fail(PKC_E_ARGUMENT, "stop_add: no line");
@@ -1207,7 +1359,7 @@ PkcStatus pkl_stop_add(const PkcStopCond* cond, uint32_t* id, bool machine)
 
 PkcStatus pkl_stop_remove(uint32_t id, bool machine)
 {
-    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper}) {
+    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper, &g_icount}) {
         if (own->id == id && id) {
             if (own == &g_beam && machine) {
                 peekaboo_debug_beam(1, -1, -1);
@@ -1251,7 +1403,7 @@ PkcStatus pkl_stop_list(uint32_t* ids, PkcStopCond* conds, size_t cap, size_t* c
         sync();
     }
     std::vector<std::pair<uint32_t, PkcStopCond>> all;
-    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper}) {
+    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper, &g_icount}) {
         if (own->id) {
             PkcStopCond c = own->c;
             if (own == &g_instructions) {
@@ -1295,6 +1447,14 @@ void pkl_stops_resumed(void)
         g_rearm = false;
         peekaboo_debug_resume(need_check() ? 1 : 0);
     }
+}
+
+void pkl_stops_until_icount(bool on, uint64_t icount)
+{
+    g_until_on = on;
+    g_until_hit = false;
+    g_until_icount = icount;
+    g_rearm = true;
 }
 
 static void run_deferred(void);
@@ -1540,9 +1700,17 @@ void pkl_stops_forget(void)
     g_pending_pc_done = false;
     g_debug.clear();
     g_deferred.clear();
-    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper}) {
+    for (Own* own : {&g_instructions, &g_bootblock, &g_exception, &g_beam, &g_copper, &g_icount}) {
         own->id = 0;
     }
+    g_until_on = g_until_hit = false;
+    // A new machine's nodes are its own: quiet mode and the write log's node go with the old.
+    g_quiet = false;
+    for (int i = 0; i < MEMWATCH_TOTAL; i++) {
+        g_quiet_watch[i] = false;
+    }
+    g_wlog_slot = -1;
+    pkl_rev_forget();
     pkl_copper_step_arm(false);
     pkl_copper_release();
     g_fx = false;

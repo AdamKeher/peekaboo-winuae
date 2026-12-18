@@ -70,8 +70,8 @@ void reset_table()
 void peekaboo_chipcheck_note(int kind, unsigned int reg, unsigned int addr, unsigned int value,
                              int size, int write)
 {
-    if (g_host) {
-        return;
+    if (g_host || pkl_rev_quiet()) {
+        return; // a replay of history (reverse execution's quiet mode) notes nothing twice
     }
     // A write's source is in WinUAE's write shadow: odd for the copper, its address past the
     // MOVE (events.cpp's REG_WRITE does the same). Everything else is the CPU's.

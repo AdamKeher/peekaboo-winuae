@@ -44,7 +44,7 @@ bool peekaboo_hook_lean_save(void)
 namespace {
 
 constexpr char kMagic[4] = {'P', 'K', 'W', 'S'};
-constexpr uint32_t kVersion = 3; // 3: the floppy fault generator
+constexpr uint32_t kVersion = 4; // 3: the floppy fault generator; 4: cia_hsync
 // Room past the RAM for every other chunk: the chipset, CPU, FPU and MMU, the floppies' tracks
 // (DSD0-3, at most ~53 KB a drive with timing), the boards' own state, the file systems. An A500
 // running a boot block saves 17 KB past its RAM.
@@ -59,9 +59,21 @@ struct Header
     uint64_t frames;      // the layer's frame count at the save
     uint64_t audio_bytes; // Paula's block not yet handed over, after the stream
     int32_t start_hpos;   // taken at a frame start: the beam's hpos there (diagnostics); else -1
-    uint32_t reserved;
+    // What WinUAE's state leaves out and its restore keeps from the machine before the load
+    // (core-api.md F50), so two loads of one state could run on differently: custom.cpp's
+    // countdown to the next CIA-A TOD tick, and below, the RGA slots' bltadd.
+    int32_t cia_hsync;
     uint64_t fault_rng; // the floppy fault generator (fault.cpp; PuAE's ADFI chunk)
+    int16_t rga_bltadd[4]; // the three RGA slots in pipeline order; [3] unused
 };
+
+struct Extras
+{
+    bool pending = false;
+    int32_t cia_hsync = 0;
+    int16_t rga_bltadd[3] = {};
+};
+Extras g_extras;
 
 uint32_t be32(const uint8_t* p)
 {
@@ -172,6 +184,10 @@ void pkl_state_write_header(void* buffer, size_t stream, uint64_t frames, size_t
     h.frames = frames;
     h.audio_bytes = audio_bytes;
     h.start_hpos = start_hpos;
+    h.cia_hsync = *peekaboo_cia_hsync();
+    for (int i = 0; i < 3; i++) {
+        h.rga_bltadd[i] = int16_t(peekaboo_custom_rga_bltadd(i));
+    }
     h.fault_rng = pkl_fault_rng();
     memcpy(buffer, &h, sizeof(h));
 }
@@ -207,6 +223,23 @@ bool pkl_state_read_header(const void* buffer, size_t size, size_t* stream, uint
     *frames = h.frames;
     *audio_bytes = size_t(h.audio_bytes);
     *start_hpos = h.start_hpos;
+    g_extras.pending = true;
+    g_extras.cia_hsync = h.cia_hsync;
+    for (int i = 0; i < 3; i++) {
+        g_extras.rga_bltadd[i] = h.rga_bltadd[i];
+    }
     pkl_fault_set_rng(h.fault_rng);
     return true;
+}
+
+void pkl_state_restore_extras(void)
+{
+    if (!g_extras.pending) {
+        return;
+    }
+    g_extras.pending = false;
+    *peekaboo_cia_hsync() = g_extras.cia_hsync;
+    for (int i = 0; i < 3; i++) {
+        peekaboo_custom_rga_set_bltadd(i, g_extras.rga_bltadd[i]);
+    }
 }
