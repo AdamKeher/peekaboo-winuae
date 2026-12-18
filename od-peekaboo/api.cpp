@@ -59,6 +59,7 @@ extern int peekaboo_disk_read_track(int num, int track, uae_u8* buf, int buflen)
 extern int peekaboo_hostio_get_status(void* out, int size);
 extern int peekaboo_serial_set_port(const char* name);
 extern int peekaboo_parallel_set_output(const char* path);
+extern int peekaboo_midi_set_devices(int out_device, int in_device);
 extern void peekaboo_serial_out_push(int c);
 extern int peekaboo_serial_out_drain(char* out, int max, uint64_t* first, uint64_t* lost);
 extern void peekaboo_serial_out_clear(void); // drawing.cpp
@@ -788,6 +789,9 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
                      (uint64_t(1) << PKC_KNOB_BPLPTR_BLOCK) |
                      (uint64_t(1) << PKC_KNOB_BLITTER_WRITES);
     out.flags |= PKC_CAP_HOST_PORTS;
+#ifdef _WIN32
+    out.flags |= PKC_CAP_MIDI; // peekaboo.midi.out / .in: winmm (hostio.cpp, the finishing run E2)
+#endif
     out.snapshot_mask |= bit(PKC_SNAP_HOSTIO);
     out.stream_mask |= bit(PKC_STREAM_SERIAL_OUT);
     out.stream_mask |= bit(PKC_STREAM_REG_WRITE) | bit(PKC_STREAM_IRQ);
@@ -1383,11 +1387,11 @@ Machine machine_kind(void)
 // One line of apply_config's text, checked before any is applied.
 struct ApplyLine
 {
-    enum Kind { Plain, Port, DriveType, Picture, HostPort } kind = Plain;
+    enum Kind { Plain, Port, DriveType, Picture, HostPort, Midi } kind = Plain;
     std::string line;  // as given, for messages and the configuration
     std::string key;   // Plain: WinUAE's key; Picture: the peekaboo.picture.* key
     std::string value; // Plain, Picture: its value
-    int n = 0;         // Port, DriveType: the port or the drive
+    int n = 0;         // Port, DriveType: the port or the drive; Midi: the device
     PortDevice device = PortDevice::None;
     int type = 0; // DriveType: -1 none, 0-2 floppy<n>type
 };
@@ -1443,6 +1447,22 @@ PkcStatus parse_apply_line(const std::string& raw, int line_no, ApplyLine& out)
         out.value = value;
         return PKC_OK;
     }
+#ifdef _WIN32
+    if (key == "peekaboo.midi.out" || key == "peekaboo.midi.in") {
+        // The host's MIDI devices by index (PKC_CAP_MIDI): out -2 none, -1 the system mapper;
+        // in -1 none. PuAE's checks (PuaeCore.cpp).
+        const bool is_out = key == "peekaboo.midi.out";
+        char* end = nullptr;
+        const long device = strtol(value.c_str(), &end, 10);
+        if (value.empty() || *end != '\0' || device < (is_out ? -2 : -1) || device > 0xFFFF) {
+            return fail(PKC_E_CONFIG, where + ": not a MIDI device");
+        }
+        out.kind = ApplyLine::Midi;
+        out.key = key;
+        out.n = int(device);
+        return PKC_OK;
+    }
+#endif
     int n = -1;
     char field[32] = {};
     if (sscanf(key.c_str(), "peekaboo.port.%d.%31s", &n, field) == 2 && n >= 0 && n < 2 &&
@@ -1543,7 +1563,7 @@ PkcStatus api_apply_config(PkcCore* core, const char* uae_lines, PkcApplyResult*
     bool drives = false;
     for (const ApplyLine& line : lines) {
         if (line.kind != ApplyLine::Port && line.kind != ApplyLine::Picture &&
-            line.kind != ApplyLine::HostPort) {
+            line.kind != ApplyLine::HostPort && line.kind != ApplyLine::Midi) {
             if (line.kind == ApplyLine::Plain) {
                 plain = true;
             } else {
@@ -1572,6 +1592,21 @@ PkcStatus api_apply_config(PkcCore* core, const char* uae_lines, PkcApplyResult*
             } else {
                 peekaboo_parallel_set_output(line.value.c_str());
             }
+        }
+    }
+    // The MIDI devices: PuAE takes both at once, a key not given keeping its last value.
+    {
+        static int midi_out = -2;
+        static int midi_in = -1;
+        bool midi = false;
+        for (const ApplyLine& line : lines) {
+            if (line.kind == ApplyLine::Midi) {
+                (line.key == "peekaboo.midi.out" ? midi_out : midi_in) = line.n;
+                midi = true;
+            }
+        }
+        if (midi) {
+            peekaboo_midi_set_devices(midi_out, midi_in);
         }
     }
     // The picture (peekaboo.picture.*) is the core's own, read as each frame is shown.

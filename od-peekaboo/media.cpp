@@ -492,6 +492,9 @@ PkcStatus pkl_pcmcia_get(PkcMediaInfo* info)
 
 extern int peekaboo_hostio_take_serial_request(char* out, int len);
 extern const char* peekaboo_hostio_wanted_serial_port(void);
+extern int peekaboo_hostio_take_midi_request(int* out_device, int* in_device);
+extern int peekaboo_hostio_midi_request_seen(void);
+extern void peekaboo_hostio_apply_midi(int out_device, int in_device);
 extern void peekaboo_hostio_poll(void);
 extern void serial_open(void);
 extern void serial_close(void);
@@ -508,12 +511,37 @@ void pkl_hostio_frame_end(void)
         snprintf(wanted, sizeof(wanted), "%s", keep);
         apply = true;
     }
-    if (apply) {
+    // The MIDI devices (PuAE's 1220, the finishing run's part E2): serial_open() reads
+    // host_midioutdev/indev to decide whether an empty port is really empty, so they change
+    // through the same close and re-open. With no MIDI they go back to the target's defaults
+    // (-2, -1), what every machine has without it.
+    int midi_out = -2;
+    int midi_in = -1;
+    bool midi_apply = peekaboo_hostio_take_midi_request(&midi_out, &midi_in) != 0;
+    const bool midi_seen = peekaboo_hostio_midi_request_seen() != 0;
+    const bool midi = midi_out >= -1 || midi_in >= 0;
+    const int want_out = midi ? (midi_out < -1 ? -1 : midi_out) : -2;
+    const int want_in = midi ? midi_in : -1;
+    if (!midi_apply && midi_seen &&
+        (currprefs.host_midioutdev != want_out || currprefs.host_midiindev != want_in)) {
+        midi_apply = true; // a reload rebuilt the prefs without them
+    }
+    if (apply || midi_apply) {
+        if (!apply) {
+            snprintf(wanted, sizeof(wanted), "%s", currprefs.sername);
+        }
         serial_close();
         snprintf(currprefs.sername, sizeof(currprefs.sername), "%s", wanted);
         snprintf(changed_prefs.sername, sizeof(changed_prefs.sername), "%s", wanted);
         currprefs.use_serial = changed_prefs.use_serial = true;
+        if (midi_seen) {
+            currprefs.host_midioutdev = changed_prefs.host_midioutdev = want_out;
+            currprefs.host_midiindev = changed_prefs.host_midiindev = want_in;
+        }
         serial_open();
+        if (midi_seen) {
+            peekaboo_hostio_apply_midi(midi_out, midi_in);
+        }
     }
     peekaboo_hostio_poll();
 }

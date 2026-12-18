@@ -13,7 +13,8 @@
  * serial.cpp, calls openser, writeser, readser, setbaud ...); other platforms keep
  * od-unix/serial.cpp. The printer replaces od-unix/parallel.cpp on every platform, which can
  * pipe to commands (lpr, gs, "|cmd"): here the parallel port only ever appends to the file the
- * host names. PuAE's MIDI (winmm) is left out.
+ * host names. PuAE's MIDI (winmm, its 1220) is in on Windows (the finishing run's part E2): at
+ * 31400 baud the UART's bytes go to the host's MIDI devices.
  *
  * It includes no UAE header (PuAE's reason: its parser.h typedefs SOCKET and the Win32 comm
  * structures, which collide with the real ones); the two prefs it needs come from api.cpp.
@@ -682,7 +683,7 @@ static void flush_tx(void)
 
 static bool midi_ready;
 
-#if 0 /* Peekaboo: PuAE's winmm MIDI is not built here */
+#ifdef _WIN32 /* PuAE's winmm MIDI (1220; the finishing run's part E2) */
 static HMIDIOUT midi_out;
 static HMIDIIN midi_in;
 
@@ -1306,6 +1307,9 @@ static volatile int serial_request_pending;
 static bool serial_request_seen; /* the host has ever set a port */
 static char parallel_request[512];
 static volatile int parallel_request_pending;
+static int midi_request_out = -2, midi_request_in = -1;
+static volatile int midi_request_pending;
+static bool midi_request_seen;
 
 /* The serial device for the next frame end: a name openser() takes, or "" for none. */
 int peekaboo_serial_set_port(const char *name)
@@ -1322,6 +1326,46 @@ int peekaboo_parallel_set_output(const char *path)
    snprintf(parallel_request, sizeof(parallel_request), "%s", path ? path : "");
    parallel_request_pending = 1;
    return 1;
+}
+
+/* The host's MIDI devices (peekaboo.midi.out / .in): out -2 none, -1 the system mapper, 0.. a
+ * device; in -1 none, 0.. a device. Taken up at the next frame end. */
+int peekaboo_midi_set_devices(int out_device, int in_device)
+{
+   midi_request_out = out_device < -2 ? -2 : out_device;
+   midi_request_in = in_device < -1 ? -1 : in_device;
+   midi_request_seen = true;
+   midi_request_pending = 1;
+   return 1;
+}
+
+/* For the layer (media.cpp), which mirrors them into the prefs' host_midi*dev so serial_open()
+ * knows an empty serial port still has somewhere to send bytes. Returns 1 when a request was
+ * waiting. */
+int peekaboo_hostio_take_midi_request(int *out_device, int *in_device)
+{
+   *out_device = midi_request_out;
+   *in_device = midi_request_in;
+   if (!midi_request_pending)
+      return 0;
+   midi_request_pending = 0;
+   return 1;
+}
+
+int peekaboo_hostio_midi_request_seen(void)
+{
+   return midi_request_seen ? 1 : 0;
+}
+
+/* After the layer re-opened the port for new MIDI devices: take them, and if the UART is already
+ * at MIDI speed open them now rather than waiting for the next SERPER write. */
+void peekaboo_hostio_apply_midi(int out_device, int in_device)
+{
+   st.midi_out_device = out_device;
+   st.midi_in_device = in_device;
+   midi_close();
+   if (st.serial_baud == 31400 && midi_wanted())
+      midi_open();
 }
 
 /* Copies up to `size` bytes of the status struct; returns the struct's full size. */
