@@ -149,7 +149,8 @@ PkcStatus cia_state(uint32_t index, void* rec, size_t cap, size_t* needed)
     return put(cia, rec, cap, needed);
 }
 
-// The registers as last written: WinUAE's own write shadow (a restore rebuilds it).
+// The registers as last written: WinUAE's own write shadow. custom_reset clears it in a restore;
+// state.cpp's header carries it and puts it back (phase 4, E6).
 PkcStatus custom_shadow(void* rec, size_t cap, size_t* needed)
 {
     uint16_t regs16[256];

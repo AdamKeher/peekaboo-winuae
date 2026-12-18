@@ -20,6 +20,7 @@
 #include "memory.h"
 #include "zfile.h"
 #include "newcpu.h"
+#include "custom.h"
 
 #include "layer.h"
 #include "peekaboo_hooks.h"
@@ -44,7 +45,8 @@ bool peekaboo_hook_lean_save(void)
 namespace {
 
 constexpr char kMagic[4] = {'P', 'K', 'W', 'S'};
-constexpr uint32_t kVersion = 5; // 3: the floppy fault generator; 4: cia_hsync; 5: F24's phase
+constexpr uint32_t kVersion = 6; // 3: the floppy fault generator; 4: cia_hsync; 5: F24's phase;
+                                 // 6: the custom registers' write shadow
 // Room past the RAM for every other chunk: the chipset, CPU, FPU and MMU, the floppies' tracks
 // (DSD0-3, at most ~53 KB a drive with timing), the boards' own state, the file systems. An A500
 // running a boot block saves 17 KB past its RAM.
@@ -67,6 +69,11 @@ struct Header
     int16_t rga_bltadd[4]; // the three RGA slots in pipeline order; [3] unused
     float sample_phase;    // audio.cpp's next_sample_evtime (F24)
     uint32_t pad;
+    // custom.cpp's custom_storage: the registers as last written and who wrote them
+    // (PKC_SNAP_CUSTOM, the chipset checks). Not in WinUAE's state, and custom_reset clears
+    // it after restore_state has put the registers in (phase 4, E6).
+    uint16_t custom_value[256];
+    uint32_t custom_pc[256];
 };
 
 struct Extras
@@ -75,6 +82,8 @@ struct Extras
     int32_t cia_hsync = 0;
     int16_t rga_bltadd[3] = {};
     float sample_phase = 0;
+    uint16_t custom_value[256] = {};
+    uint32_t custom_pc[256] = {};
 };
 Extras g_extras;
 
@@ -193,6 +202,10 @@ void pkl_state_write_header(void* buffer, size_t stream, uint64_t frames, size_t
     }
     h.fault_rng = pkl_fault_rng();
     h.sample_phase = peekaboo_audio_sample_phase();
+    for (int i = 0; i < 256; i++) {
+        h.custom_value[i] = custom_storage[i].value;
+        h.custom_pc[i] = custom_storage[i].pc;
+    }
     memcpy(buffer, &h, sizeof(h));
 }
 
@@ -233,6 +246,8 @@ bool pkl_state_read_header(const void* buffer, size_t size, size_t* stream, uint
         g_extras.rga_bltadd[i] = h.rga_bltadd[i];
     }
     g_extras.sample_phase = h.sample_phase;
+    memcpy(g_extras.custom_value, h.custom_value, sizeof(h.custom_value));
+    memcpy(g_extras.custom_pc, h.custom_pc, sizeof(h.custom_pc));
     pkl_fault_set_rng(h.fault_rng);
     return true;
 }
@@ -248,4 +263,8 @@ void pkl_state_restore_extras(void)
         peekaboo_custom_rga_set_bltadd(i, g_extras.rga_bltadd[i]);
     }
     peekaboo_audio_set_sample_phase(g_extras.sample_phase); // after audio_reset (F24)
+    for (int i = 0; i < 256; i++) { // after custom_reset cleared it (E6)
+        custom_storage[i].value = g_extras.custom_value[i];
+        custom_storage[i].pc = g_extras.custom_pc[i];
+    }
 }
