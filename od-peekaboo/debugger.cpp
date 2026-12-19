@@ -265,6 +265,14 @@ PkcStatus pkl_debug_read(uint32_t space, uint32_t addr, void* buf, size_t len, u
 
 // Written as the CPU writes them: the custom registers whole words through custom_bank, the CIAs
 // a byte a register through cia_bank.
+//
+// F72: on a cycle-exact machine the CPU's write to a Denise register (a colour, BPLCONx, the
+// window, a sprite) goes into the current cycle's slot of Denise's ring. Stopped at a frame
+// end the cycle doesn't move, so each host write replaced the one before in that slot and only
+// the last reached Denise: Agnus's copies changed, the picture kept the others' old values. A
+// host write there takes WinUAE's fast CPU path instead (custom_fastmode > 0: Denise's queue,
+// every write kept, applied as Denise starts the next line). Parked in the debugger the CPU
+// is between two of its own accesses, and the write goes where the CPU's would.
 PkcStatus pkl_debug_write(uint32_t space, uint32_t addr, const void* buf, size_t len)
 {
     const uint8_t* in = static_cast<const uint8_t*>(buf);
@@ -273,11 +281,16 @@ PkcStatus pkl_debug_write(uint32_t space, uint32_t addr, const void* buf, size_t
             return pkl_fail(PKC_E_ARGUMENT,
                             "write_memory: custom writes are whole words in 0x000-0x1FE");
         }
+        const int fastmode = custom_fastmode;
+        if (!pkl_parked_in_debugger()) {
+            custom_fastmode = 1;
+        }
         pkl_chipcheck_host(true);
         for (size_t i = 0; i < len; i += 2) {
             custom_bank.wput(0xDFF000u + uae_u32(addr + i), uae_u32(in[i]) << 8 | in[i + 1]);
         }
         pkl_chipcheck_host(false);
+        custom_fastmode = fastmode;
         return PKC_OK;
     }
     if (space == PKC_SPACE_CIA) {
