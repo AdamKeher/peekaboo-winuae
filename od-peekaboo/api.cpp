@@ -3561,6 +3561,7 @@ void peekaboo_hook_frame_end(void)
     g_frames++;
     g_stop.frame_ended = 1;
     pkl_stops_frame_end();
+    pkl_media_keep_disks();
     pkl_media_hold_protection();
     pkl_bridge_frame_end(); // a live drive given before the first run (bridge.cpp)
     pkl_pcmcia_frame_end();

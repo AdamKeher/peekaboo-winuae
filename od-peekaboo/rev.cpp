@@ -245,8 +245,10 @@ void pkl_rev_forget(void)
 }
 
 // Reverse execution needs the frame-start capture on an instruction stream it can replay to the
-// same instruction, and the count. Step B's first stage: the two 68000 loops (cycle-exact or
-// compatible), as PuAE's 1530; not the JIT, and not m68k_run_2, which doesn't count.
+// same instruction, and the count. Step B's first stage: the cycle-exact 68000 (PuAE's 1530 had
+// the compatible one too, but on WinUAE its replays part from the live run, and across frames
+// from each other: core-api.md F69, phase 5; refused until that is found); not the JIT, and not
+// m68k_run_2, which doesn't count.
 // The cycle-exact 68020 (m68k_run_2ce: the A1200, the CD32) since phase 5's B1 (core-api.md F51):
 // its replays of a frame-start state part no more, once the state carries do_cycles_ce020()'s
 // leftover and a restore keeps the prefetch pipeline. Still refused: the 68020 not cycle-exact
@@ -260,7 +262,7 @@ bool pkl_rev_supported(void)
     if (currprefs.cpu_model == 68020) {
         return currprefs.cpu_cycle_exact;
     }
-    return currprefs.cpu_model <= 68010 && (currprefs.cpu_cycle_exact || currprefs.cpu_compatible);
+    return currprefs.cpu_model <= 68010 && currprefs.cpu_cycle_exact;
 }
 
 std::string pkl_rev_refusal(const char* what)
@@ -268,7 +270,7 @@ std::string pkl_rev_refusal(const char* what)
     char text[200];
     snprintf(text, sizeof(text),
              "%s: reverse execution on this CPU (a %d, cycle-exact %d, compatible %d, JIT %d, "
-             "MMU %d; it counts on a 68000 or 68010, or a cycle-exact 68020)",
+             "MMU %d; it counts on a cycle-exact 68000, 68010 or 68020)",
              what, currprefs.cpu_model, currprefs.cpu_cycle_exact ? 1 : 0,
              currprefs.cpu_compatible ? 1 : 0, currprefs.cachesize ? 1 : 0, currprefs.mmu_model);
     return text;

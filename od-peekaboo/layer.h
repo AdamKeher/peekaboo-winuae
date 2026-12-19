@@ -288,6 +288,9 @@ PkcStatus pkl_media_set_flags(int drive, uint32_t flags);
  * every disk back unprotected. Any thread; the hold runs on the emulator thread. */
 void pkl_media_want_protection(int drive, int wanted);
 void pkl_media_hold_protection(void);
+/* A drive whose type changed at the vertical blank gets its disk back (emulator thread, at the
+ * frame end). */
+void pkl_media_keep_disks(void);
 /* CD0, as PuAE's adm_cd_* (a machine running; the host owns it). */
 PkcStatus pkl_cd_insert(const char* path);
 PkcStatus pkl_cd_eject(void);

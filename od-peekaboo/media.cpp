@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstring>
 #include <atomic>
+#include <climits>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -111,6 +112,11 @@ struct Mounted
     uint64_t hash = 0;
 };
 Mounted g_mounted[kDrives];
+
+// Each drive's type at the last frame end (INT_MIN: not seen yet). WinUAE takes a new type at
+// the vertical blank (DISK_check_change), whose reset_drive() frees the drive's image: the
+// frame end puts that disk back in.
+int g_type_seen[kDrives] = {INT_MIN, INT_MIN, INT_MIN, INT_MIN};
 
 // FNV-1a over the file; 0 for a file that can't be read.
 // An IPF (SPS's "CAPS" container) needs CAPSImg, the Software Preservation Society's library,
@@ -198,6 +204,9 @@ void pkl_media_forget(void)
 {
     for (Mounted& m : g_mounted) {
         m = Mounted{};
+    }
+    for (int& t : g_type_seen) {
+        t = INT_MIN;
     }
 }
 
@@ -611,6 +620,26 @@ PkcStatus pkl_filesystem_units(void* rec, size_t cap, size_t* needed)
         out[i] = int32_t(units[i]);
     }
     return PKC_OK;
+}
+
+// A drive whose type changed at this frame's vertical blank, DD, HD or 5.25" both before and
+// after, gets the disk it had back: an Automatic drive (the host's) turns HD for an HD image as
+// the image goes in, and a fixed type can change under a disk; PuAE kept the disk in both.
+// WinUAE's own settings window empties the drive. Forced, as WinUAE's reset puts a disk back: in
+// at once, no disk change.
+void pkl_media_keep_disks(void)
+{
+    for (int n = 0; n < kDrives; n++) {
+        const int type = currprefs.floppyslots[n].dfxtype;
+        const int was = g_type_seen[n];
+        g_type_seen[n] = type;
+        const auto plain = [](int t) { return t >= DRV_35_DD && t <= DRV_525_SD; };
+        if (was == INT_MIN || was == type || !plain(was) || !plain(type) ||
+            !g_mounted[n].known || g_mounted[n].path.empty()) {
+            continue;
+        }
+        disk_insert_force(n, g_mounted[n].path.c_str(), g_wp_wanted[n].load() > 0);
+    }
 }
 
 void pkl_media_hold_protection(void)
