@@ -13118,6 +13118,13 @@ void peekaboo_custom_ddf(uae_u16 *strt, uae_u16 *stop)
 	*strt = ddfstrt;
 	*stop = ddfstop;
 }
+/* od-peekaboo/index.cpp: the display window's registers; DIWHIGH -1 when not in force. */
+void peekaboo_custom_diw(uae_u16 *strt, uae_u16 *stop, int *high)
+{
+	*strt = diwstrt;
+	*stop = diwstop;
+	*high = diwhigh_written ? diwhigh : -1;
+}
 #endif
 
 #ifdef PEEKABOO_CORE

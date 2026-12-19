@@ -108,6 +108,13 @@ void pkl_blitvis_enable(bool on);
 void pkl_blitvis_clear(void);
 void pkl_blitvis_restored(void);
 void pkl_blitvis_frame_end(void);
+
+/* index.cpp: PKC_SNAP_INDEX_FRAME (the last whole frame's colour indices, from the bitplane
+ * fetches) and PKC_KNOB_INDEX_CAPTURE. */
+void pkl_index_set(bool on);
+bool pkl_index_get(void);
+void pkl_index_frame_end(void);
+PkcStatus pkl_index_frame(void* rec, size_t cap, size_t* needed);
 PkcStatus pkl_blitvis_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
 void pkl_blitvis_stats(PkcBlitterVisStats* out);
 uint32_t pkl_blit_current_id(void);   /* events.cpp: the blit whose words are being written */

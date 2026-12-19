@@ -106,6 +106,10 @@ void peekaboo_blit_word(unsigned int addr, unsigned int w);
 extern int peekaboo_blitvis_on;
 void peekaboo_blitvis_stamp(unsigned int addr);
 void peekaboo_blitvis_fetch(int plane, unsigned int pt, int hpos, int bytes);
+/* The index frame (od-peekaboo/index.cpp, PKC_SNAP_INDEX_FRAME, PuAE's adm_index_frame): the
+ * same fetch, its words kept while the capture is on. Inline and flag-tested. */
+extern int peekaboo_index_on;
+void peekaboo_index_fetch(int plane, unsigned int pt, int hpos, int bytes);
 static inline void peekaboo_hook_blit_write(unsigned int addr, unsigned int w)
 {
     if (peekaboo_blit_data_on) {
@@ -119,6 +123,9 @@ static inline void peekaboo_hook_bpl_fetch(int plane, unsigned int pt, int hpos,
 {
     if (peekaboo_blitvis_on) {
         peekaboo_blitvis_fetch(plane, pt, hpos, bytes);
+    }
+    if (peekaboo_index_on) {
+        peekaboo_index_fetch(plane, pt, hpos, bytes);
     }
 }
 /* The fixed clock (od-peekaboo/fixedrtc.cpp, PKC_KNOB_RTC_FIXED, PuAE's 1610): rtc_time after
