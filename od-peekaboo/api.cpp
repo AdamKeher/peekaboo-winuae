@@ -86,10 +86,11 @@ extern int action_replay_freeze(void);           // ar.cpp
 #include <vector>
 
 #ifndef PEEKABOO_CORE_VERSION
-#define PEEKABOO_CORE_VERSION "2.0.0-dev"
+#define PEEKABOO_CORE_VERSION "2.0.0"
 #endif
-// The version string: ours, then the WinUAE release, then the fork's commit from git when the
-// core was built (peekaboo_version.h, made by peekaboo/version.cmake), "-dirty" if the tree was.
+// The version string: ours (bumped with every change to the core: 2.0.1, 2.0.2, ...), then the
+// WinUAE release, then the fork's commit from git when the core was built (peekaboo_version.h,
+// made by peekaboo/version.cmake), "-dirty" if the tree was.
 #define PKC_STR2(x) #x
 #define PKC_STR(x) PKC_STR2(x)
 #define PEEKABOO_WINUAE_VERSION PKC_STR(UAEMAJOR) "." PKC_STR(UAEMINOR) "." PKC_STR(UAESUBREV)

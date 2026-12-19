@@ -219,10 +219,13 @@ applied, so a refused line changes nothing:
 
 ## The version string
 
-`2.0.0-dev+winuae-<UAEMAJOR.UAEMINOR.UAESUBREV>-<commit>`, e.g.
-`2.0.0-dev+winuae-6.1.0-8dd617c`: the fork's commit (seven hex digits, `-dirty` when a tracked
-file differs from it), written to `peekaboo_version.h` by `peekaboo/version.cmake` at every
-build (the header changes, and `api.cpp` recompiles, only when the text does).
+`<ours>+winuae-<UAEMAJOR.UAEMINOR.UAESUBREV>-<commit>`, e.g. `2.0.0+winuae-6.1.0-8dd617c`.
+Ours is `PEEKABOO_CORE_VERSION` in `api.cpp`: 2.0.0 from the cutover (phase 5, 19 Dec 2026),
+bumped with every change to the core (2.0.1, 2.0.2, ...) so a stale library shows; it is the
+core's, not Peekaboo's own version. The commit is the fork's (seven hex digits, `-dirty` when a
+tracked file differs from it), written to `peekaboo_version.h` by `peekaboo/version.cmake` at
+every build (the header changes, and `api.cpp` recompiles, only when the text does; `api.cpp`
+names the header in `OBJECT_DEPENDS`, so that happens in the same build).
 
 ## What the layer implements
 

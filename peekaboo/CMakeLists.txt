@@ -237,6 +237,11 @@ add_custom_target(peekaboo_version
 
 add_library(peekaboo_core SHARED ${od_peekaboo_sources} ${object_files})
 add_dependencies(peekaboo_core peekaboo_version)
+# The compiler's depfile names the header by its absolute path, which Ninja doesn't match to the
+# byproduct above: without this, the build that rewrites it doesn't recompile api.cpp, and the
+# core reports the last commit until the next build.
+set_source_files_properties("${WINUAE_ROOT}/od-peekaboo/api.cpp" PROPERTIES
+    OBJECT_DEPENDS "${peekaboo_version_dir}/peekaboo_version.h")
 set_target_properties(peekaboo_core PROPERTIES
     OUTPUT_NAME peekaboo_core
     PREFIX ""
