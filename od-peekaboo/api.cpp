@@ -1324,8 +1324,8 @@ PkcStatus api_push_input(PkcCore* core, const PkcInput* events, size_t count)
         return fail(PKC_E_ARGUMENT, "push_input: no events");
     }
     std::lock_guard<std::mutex> lock(g_input_mutex);
-    // F22: a kind this core doesn't take (PKC_INPUT_HOST_KEYS is PuAE's alone) is ignored, not
-    // refused, so the rest of the push still arrives.
+    // F22: a kind this core doesn't take is ignored, not refused, so the rest of the push still
+    // arrives.
     for (size_t i = 0; i < count; i++) {
         const PkcInput& ev = events[i];
         switch (ev.kind) {
@@ -3273,7 +3273,6 @@ PkcStatus api_extract_archive(const char* archive, const char* dest_dir)
 {
     return pkl_extract_archive(archive, dest_dir);
 }
-PkcStatus api_whdload_prepare(const PkcWhdloadRequest*, PkcWhdloadResult*) { return unsupported("whdload_prepare"); }
 PkcStatus api_drive_bridge_drivers(char* buf, size_t cap, size_t* needed)
 {
     return pkl_bridge_list(false, buf, cap, needed);
@@ -3342,7 +3341,6 @@ const PkcApi g_api = {
     api_cputest_end,
     api_identify_rom,
     api_extract_archive,
-    api_whdload_prepare,
     api_drive_bridge_drivers,
     api_drive_bridge_ports,
 };
