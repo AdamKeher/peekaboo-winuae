@@ -862,7 +862,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.snapshot_mask |= bit(PKC_SNAP_CLIPBOARD);
     out.event_mask = (1u << PKC_EVENT_LED) | (1u << PKC_EVENT_DRIVE_TRACK) |
                      (1u << PKC_EVENT_DRIVE_MOTOR) | (1u << PKC_EVENT_DRIVE_WRITE) |
-                     (1u << PKC_EVENT_GEOMETRY);
+                     (1u << PKC_EVENT_GEOMETRY) | (1u << PKC_EVENT_HD_ACTIVITY);
     const size_t n = std::min<size_t>(caps->size ? caps->size : sizeof(PkcCaps), sizeof(PkcCaps));
     memcpy(caps, &out, n);
     caps->size = uint32_t(n);

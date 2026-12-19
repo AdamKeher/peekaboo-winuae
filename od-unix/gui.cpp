@@ -280,8 +280,11 @@ static void gui_flicker_led_single(int led, int status)
     }
 }
 
-void gui_flicker_led(int led, int, int status)
+void gui_flicker_led(int led, int unitnum, int status)
 {
+#ifdef PEEKABOO_CORE
+    PEEKABOO_HOOK(hd_activity, led, unitnum, status);
+#endif
     if (led < 0) {
         gui_flicker_led_single(LED_HD, 0);
         gui_flicker_led_single(LED_CD, 0);

@@ -38,6 +38,11 @@ bool peekaboo_hook_lean_save(void);
  * never returned (phase 3 B1, PuAE's 1260). od-peekaboo/support.cpp refuses every restart and
  * says why; the machine carries on with the ROM, which fails as it would on the real CPU. */
 bool peekaboo_hook_restart(void);
+/* A filesystem unit's lamp flickers (od-unix/gui.cpp, gui_flicker_led): `unit` the unit, `status`
+ * 1 a read, 2 a write. od-peekaboo/media.cpp counts each LED_HD unit's reads and writes for
+ * PKC_EVENT_HD_ACTIVITY (PuAE's adm_drain_hd_activity). A directory unit's worker thread calls
+ * it too. */
+void peekaboo_hook_hd_activity(int led, int unit, int status);
 /* A pot line in input mode with nothing charging it (inputdevice.cpp, cap_check): PuAE pulls
  * every port's pin 9 (line 1) up (its `#ifdef __LIBRETRO__` there), so a second button that
  * isn't held reads as released; WinUAE only for a port its own mappings call a gamepad. */

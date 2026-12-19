@@ -70,13 +70,21 @@ struct Seen
 };
 Seen g_seen;
 
-void push_event(uint32_t kind, uint32_t index, int32_t value)
+// Each filesystem unit's reads and writes since the last stop (PKC_EVENT_HD_ACTIVITY, PuAE's
+// adm_drain_hd_activity): counted where filesys.cpp and hardfile.cpp flicker the HD lamp
+// (peekaboo_hook_hd_activity), which a directory unit's worker thread does too.
+constexpr int kHdUnits = 32;
+std::atomic<uint32_t> g_hd_reads[kHdUnits];
+std::atomic<uint32_t> g_hd_writes[kHdUnits];
+
+void push_event(uint32_t kind, uint32_t index, int32_t value, int32_t x = 0)
 {
     PkcEvent ev{};
     ev.size = sizeof(PkcEvent);
     ev.kind = kind;
     ev.index = index;
     ev.value = value;
+    ev.x = x;
     g_events.push_back(ev);
     while (g_events.size() > kEventLimit) {
         g_events.pop_front();
@@ -200,8 +208,24 @@ const char* pkl_media_ipf_refusal(const char* path)
     return path ? ipf_refusal(generic(path)) : nullptr;
 }
 
+void peekaboo_hook_hd_activity(int led, int unit, int status)
+{
+    if (led != LED_HD || unit < 0 || unit >= kHdUnits) {
+        return;
+    }
+    if (status == 1) {
+        g_hd_reads[unit].fetch_add(1, std::memory_order_relaxed);
+    } else if (status == 2) {
+        g_hd_writes[unit].fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 void pkl_media_forget(void)
 {
+    for (int u = 0; u < kHdUnits; u++) {
+        g_hd_reads[u].store(0, std::memory_order_relaxed);
+        g_hd_writes[u].store(0, std::memory_order_relaxed);
+    }
     for (Mounted& m : g_mounted) {
         m = Mounted{};
     }
@@ -232,6 +256,16 @@ void pkl_drive_refresh(void)
         if (!g_seen.valid || led[i] != g_seen.led[i]) {
             push_event(PKC_EVENT_LED, uint32_t(i), led[i]);
             g_seen.led[i] = led[i];
+        }
+    }
+    for (int u = 0; u < kHdUnits; u++) {
+        const uint32_t reads = g_hd_reads[u].exchange(0, std::memory_order_acq_rel);
+        const uint32_t writes = g_hd_writes[u].exchange(0, std::memory_order_acq_rel);
+        if (reads) {
+            push_event(PKC_EVENT_HD_ACTIVITY, uint32_t(u), 1, int32_t(reads));
+        }
+        if (writes) {
+            push_event(PKC_EVENT_HD_ACTIVITY, uint32_t(u), 2, int32_t(writes));
         }
     }
     for (int n = 0; n < kDrives; n++) {
