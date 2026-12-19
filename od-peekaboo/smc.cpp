@@ -35,7 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 
-int peekaboo_cpu_opcode_words(uae_u16 opcode); // newcpu.cpp: the CPU table's length, in bytes
+int peekaboo_cpu_opcode_bytes(uae_u16 opcode); // newcpu.cpp: the CPU table's length, in bytes
 
 namespace {
 
@@ -161,7 +161,7 @@ void pkl_smc_exec(uint32_t pc)
     if (regs.stopped) {
         return;
     }
-    const int len = peekaboo_cpu_opcode_words(get_word_debug(pc)); // bytes, PuAE's adm_len
+    const int len = peekaboo_cpu_opcode_bytes(get_word_debug(pc)); // PuAE's adm_len
     const int words = len < 2 ? 1 : len > 22 ? 11 : len / 2;
     g_cur_pc = pc;
     g_cur_end = pc + uint32_t(words) * 2;

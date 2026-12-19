@@ -51,7 +51,7 @@ void peekaboo_debug_cancel_trace(void);
 void peekaboo_debug_set_nextpc(uaecptr pc);
 int peekaboo_debug_beam(int set, int v, int h);
 const struct memwatch_node* peekaboo_debug_watch_hit(void);
-int peekaboo_cpu_opcode_words(uae_u16 opcode);
+int peekaboo_cpu_opcode_bytes(uae_u16 opcode); // newcpu.cpp: the CPU table's length, in bytes
 
 namespace {
 
@@ -203,13 +203,17 @@ void trace_record(uaecptr pc)
     r.hpos = uint16_t(current_hpos());
     r.pc = pc;
     const uae_u16 opcode = get_word_debug(pc);
-    int words = std::clamp(peekaboo_cpu_opcode_words(opcode), 1, 5);
+    // The instruction's own words and length (F33, phase 5's B5), up to the 10 bytes `raw` holds
+    // (a 68000 instruction's most; a longer 68020 one is cut there). PuAE's 0570 read the table's
+    // byte count as words, so its records run on into the next instruction.
+    const int bytes = std::clamp(peekaboo_cpu_opcode_bytes(opcode), 2, 10) & ~1;
+    const int words = bytes / 2;
     for (int i = 0; i < words; i++) {
         const uae_u16 w = i == 0 ? opcode : get_word_debug(pc + uaecptr(i * 2));
         r.raw[i * 2] = uint8_t(w >> 8);
         r.raw[i * 2 + 1] = uint8_t(w);
     }
-    r.raw_len = uint8_t(words * 2);
+    r.raw_len = uint8_t(bytes);
     for (int i = 0; i < 8; i++) {
         r.d[i] = m68k_dreg(regs, i);
         r.a[i] = m68k_areg(regs, i);
