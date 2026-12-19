@@ -298,6 +298,26 @@ PkcStatus pkl_debug_write(uint32_t space, uint32_t addr, const void* buf, size_t
     return pkl_fail(PKC_E_UNSUPPORTED, "write_memory: no such space");
 }
 
+int peekaboo_cpu_between = 0;
+
+// A PC the host wrote (set_register, a console command) while the machine stood still. Parked in
+// WinUAE's debugger, the CPU is at a boundary and takes it as it is. Parked at a frame end:
+// - between two instructions with no boundary check before the next (peekaboo_cpu_between: the
+//   68040 loops, F56), the next instruction is the new PC's, and it is written no more: the
+//   boundary's write would send the CPU back once that instruction had run;
+// - otherwise mid-instruction, or before the check: written again at the next boundary (F40).
+static void pkl_pc_written(uint32_t pc)
+{
+    if (pkl_parked_in_debugger()) {
+        return;
+    }
+    if (peekaboo_cpu_between) {
+        regs.instruction_pc = pc;
+        return;
+    }
+    pkl_stops_pending_pc(pc);
+}
+
 PkcStatus pkl_set_register(uint32_t kind, uint32_t reg, uint32_t value)
 {
     if (kind == PKC_REG_CUSTOM) {
@@ -321,9 +341,7 @@ PkcStatus pkl_set_register(uint32_t kind, uint32_t reg, uint32_t value)
     case PKC_CPU_PC:
         m68k_setpc(value);
         fill_prefetch();
-        if (!pkl_parked_in_debugger()) {
-            pkl_stops_pending_pc(value);
-        }
+        pkl_pc_written(value);
         return PKC_OK;
     case PKC_CPU_SR:
         regs.sr = uae_u16(value);
@@ -433,8 +451,8 @@ PkcStatus pkl_debug_command(const char* command, char* out, size_t cap, size_t* 
     // F47: a PC the command wrote (`r PC`, `g addr`) at a frame end, where a cycle-exact CPU is
     // mid-instruction, is written again at the next boundary, as set_register's is (F40): the rest
     // of the instruction in flight would otherwise refill the prefetch from the new address.
-    if (m68k_getpc() != pc_before && !pkl_parked_in_debugger()) {
-        pkl_stops_pending_pc(uint32_t(m68k_getpc()));
+    if (m68k_getpc() != pc_before) {
+        pkl_pc_written(uint32_t(m68k_getpc()));
     }
     if (cap) {
         const size_t n = std::min(text.size(), cap - 1);

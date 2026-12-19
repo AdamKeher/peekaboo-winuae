@@ -5887,7 +5887,13 @@ static void m68k_run_mmu060 (void)
 				f.x = regflags.x;
 				regs.instruction_pc = m68k_getpc ();
 
+#ifdef PEEKABOO_CORE
+				PEEKABOO_HOOK(cpu_between, 1);
+#endif
 				do_cycles(cpu_cycles);
+#ifdef PEEKABOO_CORE
+				PEEKABOO_HOOK(cpu_between, 0);
+#endif
 
 				mmu_opcode = -1;
 				mmu060_state = 0;
@@ -5942,7 +5948,13 @@ static void m68k_run_mmu040 (void)
 				mmu_restart = true;
 				regs.instruction_pc = m68k_getpc ();
 
+#ifdef PEEKABOO_CORE
+				PEEKABOO_HOOK(cpu_between, 1);
+#endif
 				do_cycles(cpu_cycles);
+#ifdef PEEKABOO_CORE
+				PEEKABOO_HOOK(cpu_between, 0);
+#endif
 
 				mmu_opcode = -1;
 				mmu_opcode = regs.opcode = x_prefetch (0);
@@ -6164,7 +6176,13 @@ static void m68k_run_3ce (void)
 					extracycles++;
 					if (extracycles >= 4) {
 						extracycles = 0;
+#ifdef PEEKABOO_CORE
+						PEEKABOO_HOOK(cpu_between, 1);
+#endif
 						x_do_cycles(CYCLE_UNIT);
+#ifdef PEEKABOO_CORE
+						PEEKABOO_HOOK(cpu_between, 0);
+#endif
 					}
 				}
 

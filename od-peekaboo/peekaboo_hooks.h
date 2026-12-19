@@ -281,6 +281,15 @@ static inline void peekaboo_hook_cpu_stop(int stopped)
  * (od-peekaboo/rev.cpp, PuAE's 1530). Inline, flag-tested. */
 extern int peekaboo_rev_ring_on;
 void peekaboo_rev_ring_put(unsigned int pc);
+/* F56: set around the cycles a CPU loop spends between two instructions with no boundary check
+ * before the next one (m68k_run_3ce's cycle for all-cached accesses, the MMU 040/060 loops'
+ * cycles at the loop top): a PC set_register writes at a frame end parked there is the next
+ * instruction's, and isn't written again at the boundary (od-peekaboo/debugger.cpp). */
+extern int peekaboo_cpu_between;
+static inline void peekaboo_hook_cpu_between(int on)
+{
+    peekaboo_cpu_between = on;
+}
 static inline void peekaboo_hook_cpu_insn(unsigned int pc, int stopped)
 {
     if (peekaboo_rev_ring_on && !stopped) {
