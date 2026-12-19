@@ -110,6 +110,26 @@ void peekaboo_blitvis_fetch(int plane, unsigned int pt, int hpos, int bytes);
  * same fetch, its words kept while the capture is on. Inline and flag-tested. */
 extern int peekaboo_index_on;
 void peekaboo_index_fetch(int plane, unsigned int pt, int hpos, int bytes);
+/* drawing.cpp, bpldat_docopy(): Denise copies BPL1DAT-BPL8DAT to its shifters (dat, AGA's dat64),
+ * at horizontal counter hcounter (lores pixels), in the window hstrt-hstop (quarter lores
+ * pixels), at resolution res with planes planes, dual playfield or not, the shifters loading
+ * where the counter's bits in shift_mask are shift[0] (odd planes) or shift[1] (even ones).
+ * The palette chart (od-peekaboo/palvis.cpp, PKC_KNOB_PALETTE_VIS, PuAE's adm_palette_vis)
+ * replaces the data. Inline and flag-tested. */
+extern int peekaboo_palette_vis_on;
+void peekaboo_palette_vis_copy(unsigned int* dat, unsigned long long* dat64, int hcounter,
+                               int hstrt, int hstop, int res, int planes, bool dual,
+                               const int* shift, int shift_mask);
+static inline void peekaboo_hook_bpl_copy(unsigned int* dat, unsigned long long* dat64,
+                                          int hcounter, int hstrt, int hstop, int res,
+                                          int planes, bool dual, const int* shift,
+                                          int shift_mask)
+{
+    if (peekaboo_palette_vis_on) {
+        peekaboo_palette_vis_copy(dat, dat64, hcounter, hstrt, hstop, res, planes, dual, shift,
+                                  shift_mask);
+    }
+}
 static inline void peekaboo_hook_blit_write(unsigned int addr, unsigned int w)
 {
     if (peekaboo_blit_data_on) {

@@ -194,6 +194,7 @@ void pkl_index_set(bool on)
         g_frame[1] = Frame{};
     }
     peekaboo_index_on = on ? 1 : 0;
+    pkl_full_lines_update();
 }
 
 bool pkl_index_get(void)

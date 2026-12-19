@@ -3883,6 +3883,9 @@ static void bpldat_docopy(void)
 			}
 		}
 	}
+#ifdef PEEKABOO_CORE
+	PEEKABOO_HOOK(bpl_copy, bplxdat2, bplxdat2_64, denise_hcounter, denise_hstrt, denise_hstop, denise_res, denise_planes, bpldualpf, bplcon1_shift, bplcon1_shift_mask);
+#endif
 }
 
 static void expand_drga_early2x(struct denise_rga *rd)

@@ -198,6 +198,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/dma.cpp"
     "${WINUAE_ROOT}/od-peekaboo/hostio.cpp"
     "${WINUAE_ROOT}/od-peekaboo/index.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/palvis.cpp"
     "${WINUAE_ROOT}/od-peekaboo/events.cpp"
     "${WINUAE_ROOT}/od-peekaboo/stops.cpp"
     "${WINUAE_ROOT}/od-peekaboo/inspect.cpp"

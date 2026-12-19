@@ -86,7 +86,7 @@ extern int action_replay_freeze(void);           // ar.cpp
 #include <vector>
 
 #ifndef PEEKABOO_CORE_VERSION
-#define PEEKABOO_CORE_VERSION "2.0.1"
+#define PEEKABOO_CORE_VERSION "2.0.2"
 #endif
 // The version string: ours (bumped with every change to the core: 2.0.1, 2.0.2, ...), then the
 // WinUAE release, then the fork's commit from git when the core was built (peekaboo_version.h,
@@ -859,6 +859,7 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.snapshot_mask |= bit(PKC_SNAP_CPU_WAIT_FRAME);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_DEBUG_DMA;
     out.knob_mask |= uint64_t(1) << PKC_KNOB_INDEX_CAPTURE; // phase 5 part J (index.cpp)
+    out.knob_mask |= uint64_t(1) << PKC_KNOB_PALETTE_VIS;   // and palvis.cpp
     out.snapshot_mask |= bit(PKC_SNAP_INDEX_FRAME);
     out.knob_mask |= uint64_t(1) << PKC_KNOB_PROTECT; // (frozen memwatch nodes, stops.cpp)
     out.flags |= PKC_CAP_CLIPBOARD | PKC_CAP_CLIPBOARD_IFF;
@@ -2848,6 +2849,7 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
         }
         debug_bpl_mask = int(value & 0xFF);
         debug_bpl_mask_one = 0;
+        pkl_full_lines_update();
         return PKC_OK;
     case PKC_KNOB_SPRITE_MASK:
         if (index != 0) {
@@ -2905,6 +2907,12 @@ PkcStatus api_knob_set(PkcCore* core, uint32_t kind, uint32_t index, int64_t val
             return fail(PKC_E_ARGUMENT, "knob_set: no such index");
         }
         pkl_index_set(value != 0);
+        return PKC_OK;
+    case PKC_KNOB_PALETTE_VIS:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_set: no such index");
+        }
+        pkl_palette_vis_set(value != 0);
         return PKC_OK;
     case PKC_KNOB_REV_RING: // group 8 (rev.cpp): the PC ring, 2M positions, off by default
     case PKC_KNOB_REV_QUIET: // while the host replays history: no stops but the position's
@@ -3024,6 +3032,12 @@ PkcStatus api_knob_get(PkcCore* core, uint32_t kind, uint32_t index, int64_t* va
             return fail(PKC_E_ARGUMENT, "knob_get: no such index");
         }
         *value = pkl_index_get() ? 1 : 0;
+        return PKC_OK;
+    case PKC_KNOB_PALETTE_VIS:
+        if (index != 0) {
+            return fail(PKC_E_ARGUMENT, "knob_get: no such index");
+        }
+        *value = pkl_palette_vis_get() ? 1 : 0;
         return PKC_OK;
     case PKC_KNOB_REV_RING:
     case PKC_KNOB_REV_QUIET:
@@ -3594,6 +3608,7 @@ void peekaboo_hook_frame_end(void)
     if (peekaboo_index_on) {
         pkl_index_frame_end(); // the frame fetched is the index frame's last whole one
     }
+    pkl_full_lines_update(); // a configure may have put the display optimisations back
     // Warp mode draws one frame in ten when the machine isn't cycle-exact (warpmode() in
     // inputdevice.cpp). The host needs every frame: the core is in warp only so that WinUAE
     // doesn't wait for real time.

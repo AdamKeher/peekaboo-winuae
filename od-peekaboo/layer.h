@@ -115,6 +115,14 @@ void pkl_index_set(bool on);
 bool pkl_index_get(void);
 void pkl_index_frame_end(void);
 PkcStatus pkl_index_frame(void* rec, size_t cap, size_t* needed);
+
+/* palvis.cpp: PKC_KNOB_PALETTE_VIS. */
+void pkl_palette_vis_set(bool on);
+bool pkl_palette_vis_get(void);
+
+/* api.cpp: no fast lines while the index frame, the palette chart or the bitplane mask needs
+ * every line drawn (and the display optimisations back when none does). */
+void pkl_full_lines_update(void);
 PkcStatus pkl_blitvis_read(uint64_t* cursor, void* records, size_t cap, PkcStreamInfo* info);
 void pkl_blitvis_stats(PkcBlitterVisStats* out);
 uint32_t pkl_blit_current_id(void);   /* events.cpp: the blit whose words are being written */
