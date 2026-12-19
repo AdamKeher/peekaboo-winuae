@@ -7621,6 +7621,7 @@ uae_u8 *restore_cpu_extra(uae_u8 *src)
 
 	currprefs.cpu060_revision = changed_prefs.cpu060_revision = restore_u8 ();
 	currprefs.fpu_revision = changed_prefs.fpu_revision = restore_u8 ();
+	regs.ce020extracycles = (flags & 64) ? restore_u32 () : 0;
 
 	return src;
 }
@@ -7642,6 +7643,7 @@ uae_u8 *save_cpu_extra(size_t *len, uae_u8 *dstptr)
 	flags |= currprefs.cachesize > 0 ? 8 : 0;
 	flags |= currprefs.m68k_speed > 0 ? 16 : 0;
 	flags |= currprefs.cpu_memory_cycle_exact ? 32 : 0;
+	flags |= 64; // ce020extracycles follows
 	if (currprefs.m68k_speed > 0)
 		flags |= (currprefs.m68k_speed / CYCLE_UNIT) << 24;
 	save_u32 (flags);
@@ -7649,6 +7651,7 @@ uae_u8 *save_cpu_extra(size_t *len, uae_u8 *dstptr)
 	save_u32 (currprefs.cpu_clock_multiplier);
 	save_u8 (currprefs.cpu060_revision);
 	save_u8 (currprefs.fpu_revision);
+	save_u32 ((uae_u32)regs.ce020extracycles);
 	*len = dst - dstbak;
 	return dstbak;
 }
