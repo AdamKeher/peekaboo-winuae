@@ -1364,8 +1364,10 @@ static uae_u8 *fdi_decompress (int pulses, uae_u8 *sizep, uae_u8 *src, int *dofr
 	if (mode == 0 && pulses * 2 > len)
 		mode = 1;
 	if (mode == 0) {
-		dst2 = (uae_u32*)src;
-		dst = src;
+		/* a copy of its own: the track cache keeps it, and the source buffer is the next track's */
+		dst = fdi_malloc (uae_u8, pulses * 4);
+		*dofree = 1;
+		dst2 = (uae_u32*)dst;
 		for (i = 0; i < pulses; i++) {
 			*dst2++ = get_u32 (src);
 			src += 4;
