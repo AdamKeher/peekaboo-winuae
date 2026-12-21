@@ -339,9 +339,12 @@ void pkl_stops_pending_pc(uint32_t pc);
  * records them again. */
 void pkl_media_forget(void);
 
-/* services.cpp: identify_rom and extract_archive (no PkcCore; any thread, machine or not). */
+/* services.cpp: identify_rom, extract_archive, and ABI 1.1's list_archive and
+ * extract_archive_limit (no PkcCore; any thread, machine or not). */
 PkcStatus pkl_identify_rom(const char* path, const char* key_dir, PkcRomInfo* info);
 PkcStatus pkl_extract_archive(const char* archive, const char* dest_dir);
+PkcStatus pkl_extract_archive_limit(const char* archive, const char* dest_dir, uint64_t max_bytes);
+PkcStatus pkl_list_archive(const char* archive, char* buf, size_t cap, size_t* needed);
 
 /* state.cpp: savestates (the host owns the machine). The bound is fixed for a configuration;
  * capture takes WinUAE's stream to memory, without PIC0 and what follows the first END, into

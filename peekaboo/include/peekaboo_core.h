@@ -2,7 +2,8 @@
  * peekaboo_core.h - the interface between Peekaboo and its emulator core.
  *
  * ABI 1.0, from phase 5's cutover (19 Dec 2026). A change a 1.x host can't take bumps the major;
- * a new call, kind or bit, or a field at a struct's end, bumps the minor. Design and rationale:
+ * a new call, kind or bit, or a field at a struct's end, bumps the minor. 1.1: list_archive and
+ * extract_archive_limit. Design and rationale:
  * private/docs/core-api.md, which also maps every call of the old PuAE interface (retro_*,
  * adm_*) onto this one.
  *
@@ -41,7 +42,7 @@ extern "C" {
 #endif
 
 #define PKC_ABI_MAJOR 1
-#define PKC_ABI_MINOR 0
+#define PKC_ABI_MINOR 1
 
 #if defined(PKC_BUILDING_CORE)
 #if defined(_WIN32)
@@ -1331,6 +1332,18 @@ typedef struct PkcApi
     /* NUL-separated lists, ending with an empty string. */
     PkcStatus (*drive_bridge_drivers)(char* buf, size_t cap, size_t* needed);
     PkcStatus (*drive_bridge_ports)(char* buf, size_t cap, size_t* needed);
+
+    /* ---- ABI 1.1. Services with extract_archive (PKC_CAP_EXTRACT_ARCHIVE); a 1.0 table is
+     * shorter, so the host checks `size` first. A file's bytes are what the archive says it holds,
+     * which is what extract_archive unpacks and writes.
+     * list_archive: the files extract_archive would write, each "<bytes> <path>" (decimal; the
+     * path below the folder, '/'-separated UTF-8), NUL-separated, an empty string at the end.
+     * PKC_E_IO for an archive extract_archive refuses before writing anything.
+     * extract_archive_limit: extract_archive, but PKC_E_IO with nothing written when the files
+     * come to more than max_bytes. */
+    PkcStatus (*list_archive)(const char* archive, char* buf, size_t cap, size_t* needed);
+    PkcStatus (*extract_archive_limit)(const char* archive, const char* dest_dir,
+                                       uint64_t max_bytes);
 } PkcApi;
 
 /* The core library's only export. Returns NULL when abi_major isn't the core's. */

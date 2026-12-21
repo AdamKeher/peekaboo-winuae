@@ -1,6 +1,7 @@
 /*
  * services.cpp - the services that take no PkcCore (core-api.md, Services): identify_rom from
- * WinUAE's ROM database (rommgr), extract_archive through zfile's archivers.
+ * WinUAE's ROM database (rommgr), extract_archive through zfile's archivers, and (ABI 1.1)
+ * list_archive and extract_archive_limit, which say what an archive unpacks to before it does.
  *
  * Their answers are the PuAE adapter's for the same files (adm_identify_rom, adm_extract_archive
  * in libretro-uae's libretro-core.c): the same size limits, the same key file, the same fields;
@@ -25,6 +26,7 @@
 #include "layer.h"
 #include "peekaboo_hooks.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -189,9 +191,21 @@ bool member_path(const struct znode* zn, const struct zvolume* zv, const fs::pat
     return inside;
 }
 
+// A file of the archive: its place below the folder ('/'-separated UTF-8) and its bytes. The bytes
+// are zfile's size for it, what the archive says the file holds: archive_getzfile unpacks it into
+// a buffer of that size and write_file writes that buffer. (A .7z unpacks a whole folder at once;
+// the 7z reader makes the sizes of a folder's files add up to the folder's, so the files' bytes
+// bound that too.)
+struct listed_file
+{
+    std::string path;
+    uint64_t bytes;
+};
+
 // Every file and folder below `first` has a place below `dest` (member_path): an archive with
-// one that hasn't is refused before anything is written.
-bool check_tree(struct zvolume* zv, struct znode* first, const fs::path& dest, std::string& error)
+// one that hasn't is refused before anything is written. Each file goes into `files`.
+bool check_tree(struct zvolume* zv, struct znode* first, const fs::path& dest,
+                std::vector<listed_file>& files, std::string& error)
 {
     for (struct znode* zn = first; zn; zn = zn->sibling) {
         if (zn->type != ZNODE_DIR && zn->type != ZNODE_FILE) {
@@ -201,11 +215,27 @@ bool check_tree(struct zvolume* zv, struct znode* first, const fs::path& dest, s
         if (!member_path(zn, zv, dest, to, error)) {
             return false;
         }
-        if (zn->type == ZNODE_DIR && !check_tree(zv, zn->child, dest, error)) {
-            return false;
+        if (zn->type == ZNODE_DIR) {
+            if (!check_tree(zv, zn->child, dest, files, error)) {
+                return false;
+            }
+            continue;
         }
+        // A size zfile holds as negative (a .7z's 64-bit size past 2^63) is the most there is.
+        files.push_back({to.lexically_relative(dest).generic_u8string(),
+                         zn->size < 0 ? UINT64_MAX : uint64_t(zn->size)});
     }
     return true;
+}
+
+// What the files come to, stopping at UINT64_MAX rather than wrapping.
+uint64_t total_bytes(const std::vector<listed_file>& files)
+{
+    uint64_t total = 0;
+    for (const listed_file& f : files) {
+        total = f.bytes > UINT64_MAX - total ? UINT64_MAX : total + f.bytes;
+    }
+    return total;
 }
 
 // Every file and folder below `zn` into `dest`, after check_tree. A file already there is left
@@ -282,7 +312,56 @@ PkcStatus pkl_identify_rom(const char* path, const char* key_dir, PkcRomInfo* in
     return PKC_OK;
 }
 
-PkcStatus pkl_extract_archive(const char* archive, const char* dest_dir)
+namespace {
+
+// A .zip or .7z open with zfile's archivers, under g_service_mutex; closed as it goes.
+struct open_archive
+{
+    struct zfile* zf = nullptr;
+    struct zvolume* zv = nullptr;
+
+    // False when `name` isn't a .zip or .7z file (by its name, as PuAE's export goes) or zfile
+    // can't read it as one.
+    bool open(const std::string& name)
+    {
+        std::error_code ec;
+        if (!fs::is_regular_file(utf8_path(name), ec)) {
+            return false;
+        }
+        const bool zip = ends_with(name, ".zip") || ends_with(name, ".ZIP");
+        const bool sevenzip = ends_with(name, ".7z") || ends_with(name, ".7Z");
+        if (!zip && !sevenzip) {
+            return false;
+        }
+        // ZFD_NONE: the archive's own bytes, not what zfile would unpack it to.
+        std::string forward = name;
+        for (char& c : forward) {
+            if (c == '\\') {
+                c = '/';
+            }
+        }
+        zf = zfile_fopen(forward.c_str(), _T("rb"), ZFD_NONE);
+        if (!zf) {
+            return false;
+        }
+        zv = zip ? archive_directory_zip(zf) : archive_directory_7z(zf);
+        return zv != nullptr;
+    }
+
+    ~open_archive()
+    {
+        if (zv) {
+            zfile_fclose_archive(zv);
+        }
+        if (zf) {
+            zfile_fclose(zf);
+        }
+    }
+};
+
+// extract_archive, with nothing written when the files come to more than `max_bytes`
+// (Peekaboo's December 2026 review, EMU-05: a small .7z of zeros unpacked to tens of GB).
+PkcStatus extract(const char* archive, const char* dest_dir, uint64_t max_bytes)
 {
     if (!archive || !dest_dir) {
         return pkl_fail(PKC_E_ARGUMENT, "extract_archive: no archive or folder");
@@ -300,36 +379,74 @@ PkcStatus pkl_extract_archive(const char* archive, const char* dest_dir)
     if (!fs::is_directory(dest, ec)) {
         return pkl_fail(PKC_E_IO, refused);
     }
-    const bool zip = ends_with(name, ".zip") || ends_with(name, ".ZIP");
-    const bool sevenzip = ends_with(name, ".7z") || ends_with(name, ".7Z");
-    if (!zip && !sevenzip) {
-        return pkl_fail(PKC_E_IO, refused);
-    }
 
     std::lock_guard<std::mutex> lock(g_service_mutex);
-    // ZFD_NONE: the archive's own bytes, not what zfile would unpack it to.
-    std::string forward = name;
-    for (char& c : forward) {
-        if (c == '\\') {
-            c = '/';
-        }
-    }
-    struct zfile* zf = zfile_fopen(forward.c_str(), _T("rb"), ZFD_NONE);
-    if (!zf) {
-        return pkl_fail(PKC_E_IO, refused);
-    }
-    struct zvolume* zv = zip ? archive_directory_zip(zf) : archive_directory_7z(zf);
-    if (!zv) {
-        zfile_fclose(zf);
+    open_archive a;
+    if (!a.open(name)) {
         return pkl_fail(PKC_E_IO, refused);
     }
     std::string error;
-    const bool ok = check_tree(zv, zv->root.child, dest, error) &&
-                    extract_tree(zv, zv->root.child, dest, error);
-    zfile_fclose_archive(zv);
-    zfile_fclose(zf);
-    if (!ok) {
+    std::vector<listed_file> files;
+    if (!check_tree(a.zv, a.zv->root.child, dest, files, error)) {
         return pkl_fail(PKC_E_IO, error.c_str());
     }
+    if (const uint64_t total = total_bytes(files); total > max_bytes) {
+        error = "extract_archive: its files come to " + std::to_string(total) +
+                " bytes, more than the " + std::to_string(max_bytes) + " allowed";
+        return pkl_fail(PKC_E_IO, error.c_str());
+    }
+    if (!extract_tree(a.zv, a.zv->root.child, dest, error)) {
+        return pkl_fail(PKC_E_IO, error.c_str());
+    }
+    return PKC_OK;
+}
+
+} // namespace
+
+PkcStatus pkl_extract_archive(const char* archive, const char* dest_dir)
+{
+    return extract(archive, dest_dir, UINT64_MAX);
+}
+
+PkcStatus pkl_extract_archive_limit(const char* archive, const char* dest_dir, uint64_t max_bytes)
+{
+    return extract(archive, dest_dir, max_bytes);
+}
+
+PkcStatus pkl_list_archive(const char* archive, char* buf, size_t cap, size_t* needed)
+{
+    if (!archive || !needed || (!buf && cap != 0)) {
+        return pkl_fail(PKC_E_ARGUMENT, "list_archive: no archive, buffer or needed");
+    }
+    *needed = 0;
+    std::string error;
+    std::vector<listed_file> files;
+    {
+        std::lock_guard<std::mutex> lock(g_service_mutex);
+        open_archive a;
+        if (!a.open(archive)) {
+            return pkl_fail(PKC_E_IO, "list_archive: not a .zip or .7z, or it couldn't be read");
+        }
+        // The places below whatever folder extract_archive is given; an archive it would
+        // refuse before writing anything is refused here too.
+        if (!check_tree(a.zv, a.zv->root.child, fs::path("folder"), files, error)) {
+            error.replace(0, error.find(':'), "list_archive");
+            return pkl_fail(PKC_E_IO, error.c_str());
+        }
+    }
+    // "<bytes> <path>" each, NUL-separated, an empty string at the end.
+    std::string out;
+    for (const listed_file& f : files) {
+        out += std::to_string(f.bytes);
+        out += ' ';
+        out += f.path;
+        out.push_back('\0');
+    }
+    out.push_back('\0');
+    *needed = out.size();
+    if (cap < out.size()) {
+        return pkl_fail(PKC_E_BUFFER, "list_archive: buffer too small");
+    }
+    memcpy(buf, out.data(), out.size());
     return PKC_OK;
 }
