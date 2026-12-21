@@ -86,7 +86,7 @@ extern int action_replay_freeze(void);           // ar.cpp
 #include <vector>
 
 #ifndef PEEKABOO_CORE_VERSION
-#define PEEKABOO_CORE_VERSION "2.0.4"
+#define PEEKABOO_CORE_VERSION "2.0.5"
 #endif
 // The version string: ours (bumped with every change to the core: 2.0.1, 2.0.2, ...), then the
 // WinUAE release, then the fork's commit from git when the core was built (peekaboo_version.h,

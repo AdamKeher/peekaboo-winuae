@@ -27,6 +27,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -159,21 +160,72 @@ bool write_file(const fs::path& to, struct zfile* z)
     return fclose(out) == 0 && ok;
 }
 
-// Every file and folder below `zn` into `dest`. A file already there is left as it is, as
-// PuAE's extractors do.
+// Where a member goes: `dest` / its path in the archive. False, with `error`, when that path
+// would not stay below `dest` (empty, rooted, a drive, climbing out with "..") or isn't UTF-8:
+// an archive is outside data, and a member "../x" or "C:/x" must not write anywhere else
+// (Peekaboo's December 2026 review, EMU-01).
+bool member_path(const struct znode* zn, const struct zvolume* zv, const fs::path& dest,
+                 fs::path& to, std::string& error)
+{
+    const std::string name = relative(zn, zv);
+    fs::path rel;
+    try {
+        rel = utf8_path(name).lexically_normal();
+    } catch (const std::exception&) {
+        error = "extract_archive: a member's name isn't UTF-8";
+        return false;
+    }
+    const fs::path dotdot("..");
+    bool inside = !rel.empty() && !rel.has_root_name() && !rel.has_root_directory() &&
+                  *rel.begin() != dotdot;
+    if (inside) {
+        to = dest / rel;
+        const fs::path back = to.lexically_relative(dest);
+        inside = !back.empty() && *back.begin() != dotdot;
+    }
+    if (!inside) {
+        error = "extract_archive: '" + name + "' is outside the folder";
+    }
+    return inside;
+}
+
+// Every file and folder below `first` has a place below `dest` (member_path): an archive with
+// one that hasn't is refused before anything is written.
+bool check_tree(struct zvolume* zv, struct znode* first, const fs::path& dest, std::string& error)
+{
+    for (struct znode* zn = first; zn; zn = zn->sibling) {
+        if (zn->type != ZNODE_DIR && zn->type != ZNODE_FILE) {
+            continue;
+        }
+        fs::path to;
+        if (!member_path(zn, zv, dest, to, error)) {
+            return false;
+        }
+        if (zn->type == ZNODE_DIR && !check_tree(zv, zn->child, dest, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Every file and folder below `zn` into `dest`, after check_tree. A file already there is left
+// as it is, as PuAE's extractors do.
 bool extract_tree(struct zvolume* zv, struct znode* first, const fs::path& dest, std::string& error)
 {
     for (struct znode* zn = first; zn; zn = zn->sibling) {
-        const fs::path to = dest / utf8_path(relative(zn, zv));
+        if (zn->type != ZNODE_DIR && zn->type != ZNODE_FILE) {
+            continue;
+        }
+        fs::path to;
+        if (!member_path(zn, zv, dest, to, error)) {
+            return false;
+        }
         std::error_code ec;
         if (zn->type == ZNODE_DIR) {
             fs::create_directories(to, ec);
             if (!extract_tree(zv, zn->child, dest, error)) {
                 return false;
             }
-            continue;
-        }
-        if (zn->type != ZNODE_FILE) {
             continue;
         }
         fs::create_directories(to.parent_path(), ec);
@@ -272,7 +324,8 @@ PkcStatus pkl_extract_archive(const char* archive, const char* dest_dir)
         return pkl_fail(PKC_E_IO, refused);
     }
     std::string error;
-    const bool ok = extract_tree(zv, zv->root.child, dest, error);
+    const bool ok = check_tree(zv, zv->root.child, dest, error) &&
+                    extract_tree(zv, zv->root.child, dest, error);
     zfile_fclose_archive(zv);
     zfile_fclose(zf);
     if (!ok) {
