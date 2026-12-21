@@ -118,6 +118,7 @@ if(WIN32)
         od-unix/serial_helpers.cpp
         od-unix/path_expand.cpp     # od-peekaboo/win32/path_expand.cpp (drive letters, UNC)
         od-unix/bsdsock_unix.cpp    # od-peekaboo/win32/bsdsock.cpp (Winsock; POSIX pipes and poll)
+        od-unix/threading.cpp       # od-peekaboo/win32/threading.cpp (semaphores without a system call a post)
     )
 endif()
 
@@ -219,6 +220,7 @@ if(WIN32)
         "${WINUAE_ROOT}/od-peekaboo/win32/posix.cpp"
         "${WINUAE_ROOT}/od-peekaboo/win32/serial.cpp"
         "${WINUAE_ROOT}/od-peekaboo/win32/bsdsock.cpp"
+        "${WINUAE_ROOT}/od-peekaboo/win32/threading.cpp"
     )
 endif()
 

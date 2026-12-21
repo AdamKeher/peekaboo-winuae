@@ -344,10 +344,11 @@ PkcStatus pkl_identify_rom(const char* path, const char* key_dir, PkcRomInfo* in
 PkcStatus pkl_extract_archive(const char* archive, const char* dest_dir);
 
 /* state.cpp: savestates (the host owns the machine). The bound is fixed for a configuration;
- * capture takes WinUAE's stream to memory, without PIC0 and what follows the first END. */
+ * capture takes WinUAE's stream to memory, without PIC0 and what follows the first END, into
+ * `out` (`cap` bytes of room); `length` is the stream's, also when it doesn't fit. */
 size_t pkl_state_bound(void);
 size_t pkl_state_header_size(void);
-bool pkl_state_capture(std::vector<uint8_t>& out, std::string& error);
+bool pkl_state_capture(uint8_t* out, size_t cap, size_t* length, std::string& error);
 void pkl_state_write_header(void* buffer, size_t stream, uint64_t frames, size_t audio_bytes,
                             int start_hpos);
 bool pkl_state_read_header(const void* buffer, size_t size, size_t* stream, uint64_t* frames,

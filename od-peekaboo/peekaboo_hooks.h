@@ -29,8 +29,10 @@ void peekaboo_hook_state_restored(void);
  * True while od-peekaboo takes a state to memory (od-peekaboo/state.cpp), so the savers whose
  * output no restore reads skip their work (F25): getadfcrc (disk.cpp: re-reads and CRCs the
  * image; restore_disk discards the CRC), save_rom (memory.cpp: compares and CRCs the ROM; one
- * machine per image, so it is always the configuration's ROM) and the CONF and LOG chunks after
- * the END marker (savestate.cpp, save_state_internal). */
+ * machine per image, so it is always the configuration's ROM), the CONF and LOG chunks after
+ * the END marker (savestate.cpp, save_state_internal) and get_crc32 (crc32.cpp), 0 on the
+ * saving thread: the one CRC a save to memory still took, save_action_replay's of the
+ * cartridge's ROM (ar.cpp, 64-256 KB a save), restore_action_replay discards. */
 bool peekaboo_hook_lean_save(void);
 /* The second returning hook, at the top of uae_restart() (main.cpp): WinUAE restarts into its
  * GUI when a Kickstart needs another CPU (memory.cpp's memory_reset, newcpu.cpp's MOVEC in ROM).

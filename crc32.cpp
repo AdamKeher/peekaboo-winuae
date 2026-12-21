@@ -32,6 +32,9 @@ uae_u32 get_crc32_val (uae_u8 v, uae_u32 crc)
 }
 uae_u32 get_crc32 (void *vbuf, int len)
 {
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(lean_save)) return 0;
+#endif
 	uae_u8 *buf = (uae_u8*)vbuf;
 	uae_u32 crc;
 	if (!crc_table32[1])

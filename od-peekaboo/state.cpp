@@ -19,6 +19,7 @@
 #include "options.h"
 #include "memory.h"
 #include "zfile.h"
+#include "zarchive.h" // struct zfile: the memory file's bytes, read where they are
 #include "newcpu.h"
 #include "custom.h"
 
@@ -30,13 +31,14 @@
 #include <string>
 #include <vector>
 
-// savestate.cpp's Peekaboo block: a state in a memory zfile of `hint` bytes the caller closes,
-// its length the write position; NULL on failure.
-struct zfile* peekaboo_savestate_save(size_t hint);
+// savestate.cpp's Peekaboo block: a state into the memory zfile `f` from its start, written over
+// whatever the last one left there, its length the write position; false on failure.
+bool peekaboo_savestate_save_into(struct zfile* f);
 
 // F25: true while a state goes to memory, so the savers no restore reads skip their work (the
-// returning hook, peekaboo_hooks.h).
-static bool s_leanSave = false;
+// returning hook, peekaboo_hooks.h). The saving thread's alone: get_crc32 asks too, and the
+// host's threads identify ROMs and open archives while the emulator thread saves.
+static thread_local bool s_leanSave = false;
 bool peekaboo_hook_lean_save(void)
 {
     return s_leanSave;
@@ -118,11 +120,23 @@ size_t pkl_state_bound(void)
 // WinUAE's chunks are walked the way restore_chunk reads them: a name, a size counting the name,
 // the size and the flags; flags bit 0 (compressed) adds a length; data, padded with 1-4 bytes.
 // END has a size of 8 and nothing after it.
-bool pkl_state_capture(std::vector<uint8_t>& out, std::string& error)
+bool pkl_state_capture(uint8_t* out, size_t cap, size_t* length, std::string& error)
 {
-    // The last save's length and a little: a save each frame (the frame-start capture) writes
-    // into a buffer of the right size instead of growing one from 1000 bytes.
-    static size_t s_hint = 1u << 20;
+    *length = 0;
+    // One memory zfile for every save, kept with its buffer: a save each frame (the frame-start
+    // capture) writes over the last one's bytes. A zfile of its own each time allocated, zeroed
+    // and freed a buffer the size of the machine's RAM every frame, and its bytes were copied
+    // twice more before they reached `out`: in turbo that was 11-14% of the emulator thread on
+    // an A500 and 32% with 8 MB of Fast RAM (perf-pass-2026-12.md). zfile_exit() frees it only
+    // as the machine ends, and a machine after that is a new image of the library (F23).
+    static struct zfile* s_file = nullptr;
+    if (!s_file) {
+        s_file = zfile_fopen_empty(NULL, _T("peekaboo.uss"), 1u << 20);
+        if (!s_file) {
+            error = "WinUAE's save failed";
+            return false;
+        }
+    }
     // F28: a save comes inside a bus cycle (the frame-start capture, and a state_save while the
     // machine is parked in the frame-end hook), where the CPU may be part-way through an
     // exception: Exception_ce000 takes the SR (MakeSR), sets S, and pushes regs.sr a few cycles
@@ -131,54 +145,69 @@ bool pkl_state_capture(std::vector<uint8_t>& out, std::string& error)
     // The state takes the SR as MakeSR gives it; the running CPU keeps its own.
     const uae_u16 sr = regs.sr;
     s_leanSave = true;
-    struct zfile* f = peekaboo_savestate_save(s_hint);
+    const bool saved = peekaboo_savestate_save_into(s_file);
     s_leanSave = false;
     regs.sr = sr;
-    if (!f) {
+    if (!saved) {
         error = "WinUAE's save failed";
         return false;
     }
-    const size_t length = size_t(zfile_ftell(f));
-    static std::vector<uint8_t> raw;
-    raw.resize(length);
-    zfile_fseek(f, 0, SEEK_SET);
-    const size_t got = raw.empty() ? 0 : zfile_fread(raw.data(), 1, raw.size(), f);
-    zfile_fclose(f);
-    if (got != raw.size()) {
-        error = "WinUAE's save couldn't be read back";
-        return false;
-    }
-    if (length + (64u << 10) > s_hint) {
-        s_hint = length + (256u << 10);
-    }
-    out.clear();
-    out.reserve(raw.size());
+    const uint8_t* raw = s_file->data;
+    const size_t raw_size = size_t(zfile_ftell(s_file));
+    // The chunks to the first END, less any PIC0, copied a run at a time.
+    struct Span
+    {
+        size_t from, to;
+    };
+    static std::vector<Span> spans; // never two saves at once: the emulator thread or a stop's host
+    spans.clear();
+    size_t total = 0;
+    size_t run = 0;
     size_t p = 0;
-    while (p + 8 <= raw.size()) {
+    bool ended = false;
+    while (p + 8 <= raw_size) {
         const uint32_t size = be32(&raw[p + 4]);
         if (memcmp(&raw[p], "END ", 4) == 0) {
-            out.insert(out.end(), raw.begin() + p, raw.begin() + p + 8);
-            return true;
+            spans.push_back({run, p + 8});
+            total += p + 8 - run;
+            ended = true;
+            break;
         }
         size_t next = p + 8;
         if (size > 12) {
-            if (p + 12 > raw.size()) {
+            if (p + 12 > raw_size) {
                 break;
             }
             const bool packed = (be32(&raw[p + 8]) & 1) != 0;
             const size_t data = size - 12 - (packed ? 4 : 0);
             next = p + 12 + (packed ? 4 : 0) + data + (4 - (data & 3));
         }
-        if (next > raw.size()) {
+        if (next > raw_size) {
             break;
         }
-        if (memcmp(&raw[p], "PIC0", 4) != 0) {
-            out.insert(out.end(), raw.begin() + p, raw.begin() + next);
+        if (memcmp(&raw[p], "PIC0", 4) == 0) {
+            if (p > run) {
+                spans.push_back({run, p});
+                total += p - run;
+            }
+            run = next;
         }
         p = next;
     }
-    error = "WinUAE's save has no END chunk";
-    return false;
+    if (!ended) {
+        error = "WinUAE's save has no END chunk";
+        return false;
+    }
+    *length = total;
+    if (total > cap) {
+        error = "the state is larger than its room";
+        return false;
+    }
+    for (const Span& s : spans) {
+        memcpy(out, raw + s.from, s.to - s.from);
+        out += s.to - s.from;
+    }
+    return true;
 }
 
 size_t pkl_state_header_size(void)

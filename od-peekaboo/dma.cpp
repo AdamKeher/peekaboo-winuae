@@ -26,6 +26,7 @@
 #include "layer.h"
 #include "peekaboo_core.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -84,6 +85,7 @@ struct Table
     int next = -1;           // the ring's position it was made at
     uint32_t vsync = 0;      // and the frame
     bool whole = false;
+    int lo = 0, hi = -1;     // the lines records were written to since the table was cleared
 };
 Table g_table[2];
 
@@ -116,16 +118,34 @@ bool denise(const dma_rec& r, uint32_t bit)
     return !(e & DENISE_EVENT_UNKNOWN) && (e & bit);
 }
 
-void clear(std::vector<PuaeDmaRec>& recs)
+// A table with nothing in it. Only the lines written since the last clear are cleared again,
+// each from a cleared line: the whole table, 288 x 1000 records of 80 bytes, cleared twice a
+// build, was 35% of the host's thread at 1x with the Debugger's windows open (a PAL frame
+// writes 313 lines of each; perf-pass-2026-12.md).
+void clear(Table& t)
 {
-    recs.resize(size_t(kCols) * kLines);
-    for (PuaeDmaRec& d : recs) {
-        memset(&d, 0, sizeof(d));
-        d.reg = 0xFFFF;
-        d.hpos = -1;
-        d.cf_reg = 0xFFFF;
-        d.addr = 0xFFFFFFFF;
+    static const std::vector<PuaeDmaRec> s_blank_line = [] {
+        std::vector<PuaeDmaRec> line(kCols);
+        for (PuaeDmaRec& d : line) {
+            memset(&d, 0, sizeof(d));
+            d.reg = 0xFFFF;
+            d.hpos = -1;
+            d.cf_reg = 0xFFFF;
+            d.addr = 0xFFFFFFFF;
+        }
+        return line;
+    }();
+    if (t.recs.size() != size_t(kCols) * kLines) {
+        t.recs.resize(size_t(kCols) * kLines);
+        t.lo = 0;
+        t.hi = kLines - 1;
     }
+    for (int line = t.lo; line <= t.hi; line++) {
+        memcpy(t.recs.data() + size_t(line) * kCols, s_blank_line.data(),
+               sizeof(PuaeDmaRec) * kCols);
+    }
+    t.lo = kLines;
+    t.hi = -1;
 }
 
 // `older` is the record a colour clock before `s`, or null: the edges PuAE marks. `line` is the
@@ -192,8 +212,8 @@ void convert(const dma_rec& s, const dma_rec* older, int line, PuaeDmaRec& d)
 // 0 starts the new line, so it takes the line of the record after it (pkl_beam_line, F45).
 void build(const dma_rec* ring, int count, int next)
 {
-    clear(g_table[0].recs);
-    clear(g_table[1].recs);
+    clear(g_table[0]);
+    clear(g_table[1]);
     g_table[0].whole = false;
     int frame = 0;
     int i = (next + count - 1) % count;
@@ -226,7 +246,10 @@ void build(const dma_rec* ring, int count, int next)
         newer_line = line;
         newer_dst = nullptr;
         if (line >= 0 && line < kLines && r.hpos >= 0 && r.hpos < kCols) {
-            newer_dst = &g_table[frame == 0 ? 1 : 0].recs[size_t(line) * kCols + r.hpos];
+            Table& t = g_table[frame == 0 ? 1 : 0];
+            t.lo = std::min(t.lo, line);
+            t.hi = std::max(t.hi, line);
+            newer_dst = &t.recs[size_t(line) * kCols + r.hpos];
             convert(r, nullptr, line, *newer_dst);
         }
     }
@@ -265,6 +288,7 @@ PkcStatus pkl_dma_record(uint32_t index, void* rec, size_t cap, size_t* needed)
     ref.record_size = sizeof(PuaeDmaRec);
     ref.hpos = kCols;
     ref.vpos = kLines;
+    ref.lines = g_table[index].hi + 1; // the host's walks stop there (clear() keeps the rest empty)
     memcpy(rec, &ref, sizeof(ref));
     return PKC_OK;
 }

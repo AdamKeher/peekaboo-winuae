@@ -86,7 +86,7 @@ extern int action_replay_freeze(void);           // ar.cpp
 #include <vector>
 
 #ifndef PEEKABOO_CORE_VERSION
-#define PEEKABOO_CORE_VERSION "2.0.3"
+#define PEEKABOO_CORE_VERSION "2.0.4"
 #endif
 // The version string: ours (bumped with every change to the core: 2.0.1, 2.0.2, ...), then the
 // WinUAE release, then the fork's commit from git when the core was built (peekaboo_version.h,
@@ -159,6 +159,7 @@ std::vector<uint8_t> g_restore_audio;       // Paula's block at the save
 // replays it, so the tracer runs while the capture is armed.
 std::atomic<bool> g_capture_armed{false};
 std::vector<uint8_t> g_capture;             // the newest capture, padded to state_size
+size_t g_capture_zeros_from = 0;            // where its padding's zeros begin (state_write)
 PkcFrameStart g_frame_start{};              // line 0's cycle; the capture's seq (0: none yet)
 // Group 8: a capture was taken at this frame start, and its position (the count where its load
 // lands, the frame end that follows it) is taken at that frame end.
@@ -2024,26 +2025,37 @@ PkcStatus api_state_size(PkcCore* core, size_t* size)
 }
 
 // A state into `out` (at least state_bound() bytes): the header, WinUAE's stream, Paula's block,
-// zeros to the end. Emulator thread at a frame start, or the host at a stop.
-PkcStatus state_write(uint8_t* out, size_t size, const char* what, int start_hpos)
+// zeros to the end. Emulator thread at a frame start, or the host at a stop. The stream goes
+// straight into place. `zeros_from`, for a buffer written again and again (the frame-start
+// capture), says where the last state written there ended, all zeros after it: only what of the
+// last one this one doesn't cover is cleared, not the whole tail. It is moved to this one's end.
+PkcStatus state_write(uint8_t* out, size_t size, const char* what, int start_hpos,
+                      size_t* zeros_from = nullptr)
 {
-    static std::vector<uint8_t> stream;
     std::string error;
-    if (!pkl_state_capture(stream, error)) {
-        return fail(PKC_E_INTERNAL, std::string(what) + ": " + error);
-    }
     const size_t head = pkl_state_header_size();
     const size_t audio = pkl_sound_pending(nullptr, 0);
-    const size_t used = head + stream.size() + audio;
-    if (used > size) {
-        return fail(PKC_E_INTERNAL, std::string(what) + ": the state (" + std::to_string(used) +
-                                        " bytes) is larger than state_size (" +
-                                        std::to_string(size) + ")");
+    size_t stream = 0;
+    const size_t room = size > head + audio ? size - head - audio : 0;
+    if (!pkl_state_capture(out + head, room, &stream, error)) {
+        if (stream > room) {
+            return fail(PKC_E_INTERNAL, std::string(what) + ": the state (" +
+                                            std::to_string(head + stream + audio) +
+                                            " bytes) is larger than state_size (" +
+                                            std::to_string(size) + ")");
+        }
+        return fail(PKC_E_INTERNAL, std::string(what) + ": " + error);
     }
-    pkl_state_write_header(out, stream.size(), g_frames, audio, start_hpos);
-    memcpy(out + head, stream.data(), stream.size());
-    pkl_sound_pending(out + head + stream.size(), audio);
-    memset(out + used, 0, size - used);
+    const size_t used = head + stream + audio;
+    pkl_state_write_header(out, stream, g_frames, audio, start_hpos);
+    pkl_sound_pending(out + head + stream, audio);
+    const size_t zero_end = zeros_from ? std::min(size, std::max(used, *zeros_from)) : size;
+    if (zero_end > used) {
+        memset(out + used, 0, zero_end - used);
+    }
+    if (zeros_from) {
+        *zeros_from = used;
+    }
     return PKC_OK;
 }
 
@@ -3472,22 +3484,27 @@ void pkl_frame_present(const struct unix_video_frame* frame)
     const int rows = 1 << vres;
     const int cw = pic.width, ch = pic.height;
     const size_t row = size_t(cw) * 4;
-    g_pixels.assign(row * size_t(ch), 0);
+    // Each pixel written once, the black outside WinUAE's buffer with the rest: the whole
+    // picture zeroed and then copied over was two passes a frame.
+    g_pixels.resize(row * size_t(ch));
     const bool same = wm == wmu && rpl == rows;
     for (int y = 0; y < ch; y++) {
         const int sy = ((pic.top_line * rpl + pic.top_row + y) * rows) / rpl - oy;
+        uint8_t* dst = g_pixels.data() + size_t(y) * row;
         if (sy < 0 || sy >= frame->height) {
+            memset(dst, 0, row);
             continue;
         }
         const uint8_t* src = frame->pixels + size_t(sy) * size_t(frame->rowbytes);
-        uint8_t* dst = g_pixels.data() + size_t(y) * row;
         if (same) {
             const int sx = pic.left - ox;
-            const int x0 = std::max(0, -sx);
-            const int x1 = std::min(cw, frame->width - sx);
+            const int x0 = std::clamp(-sx, 0, cw);
+            const int x1 = std::clamp(frame->width - sx, x0, cw);
+            memset(dst, 0, size_t(x0) * 4);
             if (x1 > x0) {
                 memcpy(dst + size_t(x0) * 4, src + size_t(sx + x0) * 4, size_t(x1 - x0) * 4);
             }
+            memset(dst + size_t(x1) * 4, 0, size_t(cw - x1) * 4);
             continue;
         }
         // WinUAE's buffer is still at the old resolution (the change lands at its next frame).
@@ -3495,6 +3512,8 @@ void pkl_frame_present(const struct unix_video_frame* frame)
             const int sx = ((pic.left + x) * wmu) / wm - ox;
             if (sx >= 0 && sx < frame->width) {
                 memcpy(dst + size_t(x) * 4, src + size_t(sx) * 4, 4);
+            } else {
+                memset(dst + size_t(x) * 4, 0, 4);
             }
         }
     }
@@ -3677,9 +3696,12 @@ void peekaboo_hook_frame_start(void)
         g_capture_traced = set_cpu_tracer(true);
         return;
     }
-    g_capture.resize(state_bound());
-    if (state_write(g_capture.data(), g_capture.size(), "frame-start capture",
-                    int(current_hpos())) != PKC_OK) {
+    if (const size_t bound = state_bound(); g_capture.size() != bound) {
+        g_capture.assign(bound, 0);
+        g_capture_zeros_from = 0;
+    }
+    if (state_write(g_capture.data(), g_capture.size(), "frame-start capture", int(current_hpos()),
+                    &g_capture_zeros_from) != PKC_OK) {
         g_capture.clear();
         return;
     }

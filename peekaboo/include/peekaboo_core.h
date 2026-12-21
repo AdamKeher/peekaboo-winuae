@@ -610,6 +610,9 @@ typedef struct PkcDmaRecordRef
     const void* records;
     uint32_t record_size;
     int32_t hpos, vpos; /* the table's dimensions */
+    /* The lines from the top that hold records; the rest are empty. 0: none, or a core that
+     * doesn't say (a 64-bit build had padding here, so the size is unchanged). */
+    int32_t lines;
 } PkcDmaRecordRef;
 
 /* PKC_SNAP_INDEX_FRAME: this header, then `lines` line headers of `line_header_size` bytes (the
