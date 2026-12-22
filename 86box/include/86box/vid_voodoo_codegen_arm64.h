@@ -175,7 +175,11 @@ arm64_codegen_begin_emit(void);
 #    define ARM64_CODEGEN_TLS __thread
 #endif
 
+#ifdef PEEKABOO_CORE
+#define arm64_codegen_emit_overflow (peekaboo_thread_values()->codegen_overflow) /* Peekaboo: no thread-local (peekaboo_threads.h) */
+#else
 static ARM64_CODEGEN_TLS int arm64_codegen_emit_overflow = 0;
+#endif
 
 static inline void
 arm64_codegen_begin_emit(void)

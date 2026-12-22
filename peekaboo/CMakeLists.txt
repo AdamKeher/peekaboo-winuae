@@ -149,6 +149,17 @@ target_compile_definitions(winuae_core PRIVATE
 # Each hook in an upstream file is one PEEKABOO_HOOK(...) line; the header comes in by itself.
 target_compile_options(winuae_core PRIVATE
     "SHELL:-include \"${WINUAE_ROOT}/od-peekaboo/peekaboo_hooks.h\"")
+# 86Box's glue keeps two values per thread, and its arm64 Voodoo code generator one: with
+# PEEKABOO_CORE they are in od-peekaboo/peekaboo_threads.h's block instead, so the core has no
+# thread-local and the system can unload it (2.0.9).
+# winuae_core has the header through peekaboo_hooks.h.
+foreach(lib IN ITEMS winuae_86box winuae_86box_video)
+    if(TARGET ${lib})
+        target_compile_definitions(${lib} PRIVATE PEEKABOO_CORE=1)
+        target_compile_options(${lib} PRIVATE
+            "SHELL:-include \"${WINUAE_ROOT}/od-peekaboo/peekaboo_threads.h\"")
+    endif()
+endforeach()
 
 # MinGW. Upstream's portable path is written for macOS and Linux; these let it build for Windows
 # with as few changes to upstream files as possible (each one is listed in od-peekaboo/README.md).
@@ -181,6 +192,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/cpuwait.cpp"
     "${WINUAE_ROOT}/od-peekaboo/debugger.cpp"
     "${WINUAE_ROOT}/od-peekaboo/driveclick.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/threads.cpp"
     "${WINUAE_ROOT}/od-peekaboo/disklog.cpp"
     "${WINUAE_ROOT}/od-peekaboo/smc.cpp"
     "${WINUAE_ROOT}/od-peekaboo/rev.cpp"

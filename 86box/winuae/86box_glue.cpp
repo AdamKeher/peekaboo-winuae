@@ -122,7 +122,11 @@ pc_cassette_t *cassette;
 struct i8018x_pcb_t *i8018x_pcb_current;
 fdd_drive_t drives[FDD_NUM];
 char usr_path[1024];
+#ifdef PEEKABOO_CORE
+int is_cpu_thread; /* Peekaboo: no thread-local (od-peekaboo/peekaboo_threads.h); never set here */
+#else
 __thread int is_cpu_thread;
+#endif
 
 int pci_flags;
 uint32_t pci_base;

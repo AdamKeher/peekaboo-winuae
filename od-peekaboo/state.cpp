@@ -25,6 +25,7 @@
 
 #include "layer.h"
 #include "peekaboo_hooks.h"
+#include "peekaboo_threads.h"
 
 #include <cstdio>
 #include <cstring>
@@ -37,11 +38,11 @@ bool peekaboo_savestate_save_into(struct zfile* f);
 
 // F25: true while a state goes to memory, so the savers no restore reads skip their work (the
 // returning hook, peekaboo_hooks.h). The saving thread's alone: get_crc32 asks too, and the
-// host's threads identify ROMs and open archives while the emulator thread saves.
-static thread_local bool s_leanSave = false;
+// host's threads identify ROMs and open archives while the emulator thread saves. Kept in the
+// thread's PeekabooThreadValues (2.0.9: no thread_local, peekaboo_threads.h).
 bool peekaboo_hook_lean_save(void)
 {
-    return s_leanSave;
+    return peekaboo_thread_values()->lean_save != 0;
 }
 
 namespace {
@@ -144,9 +145,9 @@ bool pkl_state_capture(uint8_t* out, size_t cap, size_t* length, std::string& er
     // from the interrupt in supervisor mode on the wrong stack (Workbench 1.3: Guru 00000003).
     // The state takes the SR as MakeSR gives it; the running CPU keeps its own.
     const uae_u16 sr = regs.sr;
-    s_leanSave = true;
+    peekaboo_thread_values()->lean_save = 1;
     const bool saved = peekaboo_savestate_save_into(s_file);
-    s_leanSave = false;
+    peekaboo_thread_values()->lean_save = 0;
     regs.sr = sr;
     if (!saved) {
         error = "WinUAE's save failed";

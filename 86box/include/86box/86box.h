@@ -286,7 +286,11 @@ extern int fdd_sounds_enabled;              /* (C) Enable floppy drive sounds */
 
 extern int config_changed; /* config has changed */
 
+#ifdef PEEKABOO_CORE
+extern int is_cpu_thread; /* Peekaboo: no thread-local (od-peekaboo/peekaboo_threads.h); the glue never sets it */
+#else
 extern __thread int is_cpu_thread; /* Is this the CPU thread? */
+#endif
 
 /* Function prototypes. */
 #ifdef HAVE_STDARG_H

@@ -12,6 +12,10 @@
 #ifndef PEEKABOO_HOOKS_H
 #define PEEKABOO_HOOKS_H
 
+/* The core's per-thread values, which upstream files with a thread-local use instead under
+ * PEEKABOO_CORE (2.0.9): 86box_video.cpp's chip_thread. */
+#include "peekaboo_threads.h"
+
 #ifdef __cplusplus
 /* The frame has been drawn and shown; Denise hasn't started on the next one. (custom.cpp,
  * vsync_display_render) */

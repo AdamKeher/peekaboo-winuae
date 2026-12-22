@@ -178,7 +178,11 @@ static struct gfxchip *chips[GFXCHIP_MAX_BOARDS];
 /* The board gfxboard.cpp is talking to */
 static struct gfxchip *chip_current;
 /* The board of a card thread */
+#ifdef PEEKABOO_CORE
+#define chip_thread (peekaboo_thread_values()->gfx_chip) /* Peekaboo: no thread-local (peekaboo_threads.h) */
+#else
 static thread_local struct gfxchip *chip_thread;
+#endif
 
 static struct gfxchip *current_chip(void)
 {

@@ -44,6 +44,7 @@
 
 #include "layer.h"
 #include "peekaboo_hooks.h"
+#include "peekaboo_threads.h"
 #include "peekaboo_version.h"
 
 extern void draw_denise_line_queue_flush(void);
@@ -68,6 +69,7 @@ extern int peekaboo_serial_out_drain(char* out, int max, uint64_t* first, uint64
 extern void peekaboo_serial_out_clear(void); // drawing.cpp
 extern int peekaboo_cartridge_kind(void);        // ar.cpp's accessor block
 extern int action_replay_freeze(void);           // ar.cpp
+extern void exit_table68k(void);                 // readcpu.cpp
 
 #include <unistd.h>
 
@@ -86,7 +88,7 @@ extern int action_replay_freeze(void);           // ar.cpp
 #include <vector>
 
 #ifndef PEEKABOO_CORE_VERSION
-#define PEEKABOO_CORE_VERSION "2.0.8"
+#define PEEKABOO_CORE_VERSION "2.0.9"
 #endif
 // The version string: ours (bumped with every change to the core: 2.0.1, 2.0.2, ...), then the
 // WinUAE release, then the fork's commit from git when the core was built (peekaboo_version.h,
@@ -115,11 +117,13 @@ PkcHost g_host{};
 bool g_created = false;        // host thread only
 std::string g_system_dir;
 std::string g_save_dir;
-thread_local std::string t_error;
-
+// The thread's last error (last_error()) is in its PeekabooThreadValues, not a thread_local
+// std::string: glibc kept the library loaded while a thread had that string's destructor to run,
+// and macOS keeps any library with a thread-local (2.0.9, peekaboo_threads.h).
 PkcStatus fail(PkcStatus status, const std::string& text)
 {
-    t_error = text;
+    snprintf(peekaboo_thread_values()->error, sizeof(PeekabooThreadValues::error), "%s",
+             text.c_str());
     return status;
 }
 
@@ -654,7 +658,7 @@ bool write_text(const std::string& path, const std::string& text)
 
 const char* api_last_error(void)
 {
-    return t_error.c_str();
+    return peekaboo_thread_values()->error;
 }
 
 // od-unix splits paths on '/', and Windows takes '/' everywhere.
@@ -721,6 +725,10 @@ void api_destroy(PkcCore* core)
         if (g_thread.joinable()) {
             g_thread.join();
         }
+        // The CPU's decoding table (3 MB): WinUAE allocates it once a process and leaves it to the
+        // process's end; only its JIT frees it. The image is unloaded after this, and each
+        // machine's table was left on the heap (2.0.9).
+        exit_table68k();
     }
     pkl_memory_map_clear();
     pkl_drive_clear();
