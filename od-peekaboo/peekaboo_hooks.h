@@ -40,6 +40,14 @@ bool peekaboo_hook_lean_save(void);
  * never returned (phase 3 B1, PuAE's 1260). od-peekaboo/support.cpp refuses every restart and
  * says why; the machine carries on with the ROM, which fails as it would on the real CPU. */
 bool peekaboo_hook_restart(void);
+/* A returning hook at the top of driveclick_loadresource() (od-unix/driveclick.cpp), 2.0.8:
+ * upstream loads WinUAE's A500 drive sounds from od-win32/resources/ by path (the source tree
+ * built from, an install's data folder, the executable's), and none of those is beside a
+ * packaged Peekaboo, so every drive was silent. od-peekaboo/driveclick.cpp decodes the same five
+ * files, built into the library, into `samples` (indexed by DS_*) and returns true; false leaves
+ * upstream's search to run. */
+struct drvsample;
+bool peekaboo_hook_driveclick_samples(struct drvsample* samples);
 /* A filesystem unit's lamp flickers (od-unix/gui.cpp, gui_flicker_led): `unit` the unit, `status`
  * 1 a read, 2 a write. od-peekaboo/media.cpp counts each LED_HD unit's reads and writes for
  * PKC_EVENT_HD_ACTIVITY (PuAE's adm_drain_hd_activity). A directory unit's worker thread calls

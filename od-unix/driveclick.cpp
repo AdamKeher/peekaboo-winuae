@@ -144,6 +144,9 @@ static bool load_builtin_sample(const TCHAR *name, struct drvsample *sample)
 
 int driveclick_loadresource(struct drvsample *sp, int)
 {
+#ifdef PEEKABOO_CORE
+	if (PEEKABOO_HOOK(driveclick_samples, sp)) return 1;
+#endif
 	bool ok = true;
 	for (int i = 0; builtin_samples[i].name; i++) {
 		struct drvsample *sample = sp + builtin_samples[i].slot;

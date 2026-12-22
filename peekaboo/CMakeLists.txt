@@ -180,6 +180,7 @@ set(od_peekaboo_sources
     "${WINUAE_ROOT}/od-peekaboo/clipboard.cpp"
     "${WINUAE_ROOT}/od-peekaboo/cpuwait.cpp"
     "${WINUAE_ROOT}/od-peekaboo/debugger.cpp"
+    "${WINUAE_ROOT}/od-peekaboo/driveclick.cpp"
     "${WINUAE_ROOT}/od-peekaboo/disklog.cpp"
     "${WINUAE_ROOT}/od-peekaboo/smc.cpp"
     "${WINUAE_ROOT}/od-peekaboo/rev.cpp"
@@ -238,6 +239,20 @@ add_custom_target(peekaboo_version
     BYPRODUCTS "${peekaboo_version_dir}/peekaboo_version.h"
     COMMENT "peekaboo_core: the version's git part"
     VERBATIM)
+
+# WinUAE's A500 drive sounds, built into the library (od-peekaboo/driveclick.cpp): upstream's
+# od-unix reads them from od-win32/resources/ by path, which a packaged Peekaboo doesn't have.
+# Written at configure time, and only when the bytes change.
+set(_drive_samples_text "")
+foreach(_sample drive_click drive_spin drive_spinnd drive_startup drive_snatch)
+    set(_wav "${WINUAE_ROOT}/od-win32/resources/${_sample}.wav")
+    file(READ "${_wav}" _hex HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _bytes "${_hex}")
+    string(APPEND _drive_samples_text "static const unsigned char k_${_sample}[] = {${_bytes}};\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wav}")
+endforeach()
+file(CONFIGURE OUTPUT "${peekaboo_version_dir}/peekaboo_drive_samples.inc"
+     CONTENT "${_drive_samples_text}" @ONLY)
 
 add_library(peekaboo_core SHARED ${od_peekaboo_sources} ${object_files})
 add_dependencies(peekaboo_core peekaboo_version)

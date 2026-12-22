@@ -86,7 +86,7 @@ extern int action_replay_freeze(void);           // ar.cpp
 #include <vector>
 
 #ifndef PEEKABOO_CORE_VERSION
-#define PEEKABOO_CORE_VERSION "2.0.7"
+#define PEEKABOO_CORE_VERSION "2.0.8"
 #endif
 // The version string: ours (bumped with every change to the core: 2.0.1, 2.0.2, ...), then the
 // WinUAE release, then the fork's commit from git when the core was built (peekaboo_version.h,
@@ -786,6 +786,11 @@ PkcStatus api_get_caps(PkcCore* core, PkcCaps* caps)
     out.media_mask |= 1u << PKC_MEDIA_CARTRIDGE;
     out.action_mask |= bit(PKC_ACTION_FREEZE);
     out.features |= PKC_FEATURE_CARTRIDGE;
+#ifdef WITH_TOCCATA
+    // The sound cards, <board>_rom_file=:ENABLED: Toccata, Prelude, Prelude 1200 and UAESND
+    // (2.0.8; sndboard.cpp mixes them into Paula's output, which sound.cpp hands over).
+    out.features |= PKC_FEATURE_SOUND_BOARD;
+#endif
 #ifdef BSDSOCKET
     out.features |= PKC_FEATURE_BSDSOCKET; // bsdsocket_emu= (the finishing run's part E3)
 #endif
@@ -2091,11 +2096,21 @@ PkcStatus api_state_load(PkcCore* core, const void* buffer, size_t size)
     size_t audio = 0;
     uint64_t frames = 0;
     int start_hpos = -1; // diagnostics only
-    std::string error;
-    if (!pkl_state_read_header(buffer, size, &stream, &frames, &audio, &start_hpos, error)) {
-        return fail(PKC_E_ARGUMENT, "state_load: " + error);
+    const uint8_t* bytes = static_cast<const uint8_t*>(buffer);
+    if (size >= 16 && memcmp(buffer, "ASF ", 4) == 0) {
+        // F76: a bare WinUAE stream, what a .uss holds (WinUAE's own, or another UAE's), is
+        // restored as WinUAE restores it: no Paula block, no frame-start position and none of
+        // this core's extras, so the write shadow starts empty, as after a reset. The frame
+        // count goes on from this machine's: the stream has none.
+        stream = size;
+        frames = g_frames;
+    } else {
+        std::string error;
+        if (!pkl_state_read_header(buffer, size, &stream, &frames, &audio, &start_hpos, error)) {
+            return fail(PKC_E_ARGUMENT, "state_load: " + error);
+        }
+        bytes += pkl_state_header_size();
     }
-    const uint8_t* bytes = static_cast<const uint8_t*>(buffer) + pkl_state_header_size();
     // WinUAE's restore reads a file.
     FILE* f = fopen(g_state_path.c_str(), "wb");
     if (!f) {

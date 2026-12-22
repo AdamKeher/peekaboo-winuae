@@ -1211,7 +1211,9 @@ typedef struct PkcApi
     PkcStatus (*media_read_track)(PkcCore* core, uint32_t slot, uint32_t track, void* buf,
                                   size_t cap, size_t* needed);
 
-    /* ---- Savestates. The size is fixed for a configuration; legal at any stop. */
+    /* ---- Savestates. The size is fixed for a configuration; legal at any stop. state_load
+     * also takes a bare WinUAE stream (a .uss: "ASF " to its END chunk), restored as WinUAE
+     * restores one; the frame count goes on from the machine's (2.0.8). */
     PkcStatus (*state_size)(PkcCore* core, size_t* size);
     PkcStatus (*state_save)(PkcCore* core, void* buffer, size_t size);
     PkcStatus (*state_load)(PkcCore* core, const void* buffer, size_t size);
