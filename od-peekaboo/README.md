@@ -125,7 +125,7 @@ B1). A call may pass arguments: `PEEKABOO_HOOK(pot_pullup, joy, i, &charge);`
 
 Bugs in WinUAE 6.1's own code, fixed in place: plain code, no `#ifdef`, one commit each
 titled `upstream fix: <what>` (phase 3, Q4 of 18 Dec), and each drafted as a report for
-upstream in Peekaboo's `private/docs/winuae-upstream-reports.md` (not sent). A workaround a
+upstream (not sent yet). A workaround a
 fix replaces went out in the same commit.
 
 | Files | Fix |

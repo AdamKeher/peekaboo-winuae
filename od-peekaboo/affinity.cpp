@@ -2,8 +2,8 @@
  * affinity.cpp - the emulator thread and WinUAE's Denise thread on two cores of one L3 (F44).
  *
  * The emulator thread queues each line for the Denise thread, which draws it; the two hand lines
- * to each other all frame, both busy. Workbench 1.3 to frame 3000 (private/docs/core-api.md,
- * F44) on a Ryzen 9 5900X, by where Windows put the two:
+ * to each other all frame, both busy. Workbench 1.3 to frame 3000 (F44) on a Ryzen 9 5900X, by
+ * where Windows put the two:
  *  - two cores of one L3: 8.3-8.5 s;
  *  - one core's two SMT threads: 15.5 s (each gets half a core);
  *  - two cores of different L3s (CCDs): 12.8-13.3 s (every handover crosses dies).

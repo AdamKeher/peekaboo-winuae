@@ -3,9 +3,7 @@
  *
  * ABI 1.0, from phase 5's cutover (19 Dec 2026). A change a 1.x host can't take bumps the major;
  * a new call, kind or bit, or a field at a struct's end, bumps the minor. 1.1: list_archive and
- * extract_archive_limit. Design and rationale:
- * private/docs/core-api.md, which also maps every call of the old PuAE interface (retro_*,
- * adm_*) onto this one.
+ * extract_archive_limit.
  *
  * Rules (see core-api.md for the reasons):
  *  - C ABI. Fixed-width integers; every struct passed on its own starts with uint32_t size, set by
